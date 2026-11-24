@@ -270,6 +270,8 @@ public:
 	virtual void drawEntityPlain(RS_Painter *painter, RS_Entity* e);
 	virtual void drawEntityPlain(RS_Painter *painter, RS_Entity* e, double& patternOffset);
     virtual void setPenForEntity(RS_Painter *painter, RS_Entity* e, double& patternOffset);
+    /** e drawn with a file linetype that has shapes (ZIGZAG ...): dashes, shapes, ends (kai fork 2026-11-24) */
+    virtual void drawComplexLineType(RS_Painter *painter, RS_Entity* e, const QString& lineType, double scale);
     virtual void drawEntityHighlighted(RS_Entity* e, bool highlighted = true);
     virtual RS_Vector getMousePosition() const = 0;
 
@@ -455,6 +457,11 @@ private:
     bool panning = false;
 
     bool scaleLineWidth = false;
+
+    // set by setPenForEntity: the file linetype with shapes the entity is drawn with and its scale (LTSCALE x the
+    // entity's), empty if none - the entity gets NoPen and drawEntity draws the linetype (drawComplexLineType)
+    QString penShapeLineType;
+    double penShapeScale = 1.;
 
     RS2::EntityType typeToSelect = RS2::EntityType::EntityUnknown;
 

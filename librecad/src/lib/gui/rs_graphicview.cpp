@@ -35,6 +35,11 @@
 #include <QtAlgorithms>
 #include "rs_graphicview.h"
 
+#include "lc_shxshapes.h"
+#include "rs_arc.h"
+#include "rs_circle.h"
+#include "rs_polyline.h"
+
 #include "rs_color.h"
 #include "rs_debug.h"
 #include "rs_dialogfactory.h"
@@ -1053,6 +1058,7 @@ void RS_GraphicView::drawLayer3(RS_Painter *painter) {
 
 void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& patternOffset)
 {
+    penShapeLineType.clear();
 	if (draftMode) {
         painter->setPen(RS_Pen(m_colorData->foreground,
 							   RS2::Width00, RS2::SolidLine));
@@ -1132,10 +1138,24 @@ void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& p
             if (ltscale <= 0.)
                 ltscale = 1.;
             QVector<double> screen = dxfScreenPattern(lt->pattern, toGuiDX(ltscale * pen.getLineTypeScale()));
-            if (screen.isEmpty())
+            if (screen.isEmpty()) {
                 pen.setLineType(RS2::SolidLine);
-            else
+            } else {
                 pen.setScreenPattern(screen);
+                // shapes in it (ZIGZAG): drawEntity draws it all (drawComplexLineType), the entity draws nothing -
+                // not when the pattern is under 3 pixels and drawn solid; ellipses, splines ...: dashes as before
+                const RS2::EntityType type = e->rtti();
+                const bool drawnHere = type == RS2::EntityLine || type == RS2::EntityArc
+                                       || type == RS2::EntityCircle || type == RS2::EntityPolyline;
+                for (const RS_Graphic::DxfLineTypeElement& el: lt->elements) {
+                    if (drawnHere && (el.flags & 4)) {
+                        penShapeLineType = lt->name;
+                        penShapeScale = ltscale * pen.getLineTypeScale();
+                        pen.setLineType(RS2::NoPen);    // selected / highlighted below: their own pen, over it
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -1234,6 +1254,9 @@ void RS_GraphicView::drawEntity(RS_Painter *painter, RS_Entity* e, double& patte
 
 	// set pen (color):
     setPenForEntity(painter, e, patternOffset);
+    // a file linetype with shapes, drawn after the entity (NoPen): copied now, a container sets the pens of its children
+    const QString shapeLineType = penShapeLineType;
+    const double shapeScale = penShapeScale;
 
 	//RS_DEBUG->print("draw plain");
 	if (isDraftMode()) {
@@ -1263,6 +1286,8 @@ void RS_GraphicView::drawEntity(RS_Painter *painter, RS_Entity* e, double& patte
 	} else {
 		drawEntityPlain(painter, e, patternOffset);
 	}
+    if (!shapeLineType.isEmpty())
+        drawComplexLineType(painter, e, shapeLineType, shapeScale);
 
 	// draw reference points:
 	if (e->isSelected() && !(isPrinting() || isPrintPreview())) {
@@ -1328,6 +1353,243 @@ void RS_GraphicView::drawEntityPlain(RS_Painter *painter, RS_Entity* e) {
 	}
 	double patternOffset(0.);
 	e->draw(painter, this, patternOffset);
+}
+
+namespace {
+/** point at `along` drawing units from the start of a line, arc or circle and the direction of travel there */
+bool pointAlong(const RS_Entity* piece, double along, RS_Vector& at, double& angle)
+{
+    switch (piece->rtti()) {
+    case RS2::EntityLine: {
+        const auto* line = static_cast<const RS_Line*>(piece);
+        const RS_Vector d = line->getEndpoint() - line->getStartpoint();
+        const double length = d.magnitude();
+        if (!(length > 0.))
+            return false;
+        angle = d.angle();
+        at = line->getStartpoint() + d * (along / length);
+        return true;
+    }
+    case RS2::EntityArc: {      // from angle1, clockwise when reversed (polyline segments with a negative bulge)
+        const auto* arc = static_cast<const RS_Arc*>(piece);
+        const double r = arc->getRadius();
+        if (!(r > 0.))
+            return false;
+        const double turn = arc->isReversed() ? -1. : 1.;
+        const double a = arc->getAngle1() + turn * along / r;
+        at = arc->getCenter() + RS_Vector::polar(r, a);
+        angle = a + turn * M_PI_2;
+        return true;
+    }
+    case RS2::EntityCircle: {   // from angle 0, counter-clockwise
+        const auto* circle = static_cast<const RS_Circle*>(piece);
+        const double r = circle->getRadius();
+        if (!(r > 0.))
+            return false;
+        at = circle->getCenter() + RS_Vector::polar(r, along / r);
+        angle = along / r + M_PI_2;
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+/** part [t0, t1] of segment a-b inside the box lo-hi (Liang-Barsky); false: none */
+bool clipToBox(const RS_Vector& a, const RS_Vector& b, const RS_Vector& lo, const RS_Vector& hi, double& t0, double& t1)
+{
+    t0 = 0.;
+    t1 = 1.;
+    const double from[2] = {a.x, a.y}, d[2] = {b.x - a.x, b.y - a.y}, mn[2] = {lo.x, lo.y}, mx[2] = {hi.x, hi.y};
+    for (int i = 0; i < 2; ++i) {
+        if (std::abs(d[i]) < 1e-300) {
+            if (from[i] < mn[i] || from[i] > mx[i])
+                return false;
+            continue;
+        }
+        double u1 = (mn[i] - from[i]) / d[i], u2 = (mx[i] - from[i]) / d[i];
+        if (u1 > u2)
+            std::swap(u1, u2);
+        t0 = std::max(t0, u1);
+        t1 = std::min(t1, u2);
+        if (t0 > t1)
+            return false;
+    }
+    return true;
+}
+} // namespace
+
+/**
+ * An entity whose file linetype has shapes (ZIGZAG, BATTING ...), drawn here whole - dashes, dots, shapes and ends - the
+ * way DWG TrueView draws it (kai fork 2026-11-24, shape files: lc_shxshapes.h); setPenForEntity gives the entity
+ * itself NoPen. Measured on TrueView 2027 (dxf-tools rtsuite\ltshapes\mkzigtest.py): each line, arc, circle and
+ * polyline segment holds n = floor(length / pattern) whole patterns, centred - the rest is drawn solid, half at each
+ * end (a piece shorter than one pattern is solid all along); a shape sits at the end of the dash or gap it follows
+ * (where .lin writes [ZIG,ltypeshp.shx,...]), moved x along the line and y to its left, turned by its rotation (from
+ * the direction of the line, or from the x axis with flag 1), sized by its scale; all x $LTSCALE x the linetype scale
+ * of the entity, as the dashes of other linetypes (setPenForEntity).
+ * Gotchas: a polyline restarts the pattern at each vertex (AutoCAD PLINEGEN off - the flag is not read); DXF 50 of a
+ * LTYPE element is degrees (dwg2dxf and ezdxf both write 180.0 for r=180); scale 0 (ezdxf writes it for a .lin shape
+ * with no s=) is 1; text elements stay gaps; a shape file not found leaves its shapes as gaps.
+ */
+void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, const QString& lineType, double scale)
+{
+    // the pass of drawEntityPlain: unselected entities, then the selected ones
+    if ((!e->isContainer() || e->rtti() == RS2::EntityPolyline) && e->isSelected() != painter->shouldDrawSelected())
+        return;
+    RS_Graphic* graphic = container ? container->getGraphic() : nullptr;
+    const RS_Graphic::DxfLineType* lt = graphic ? graphic->findDxfLineType(lineType) : nullptr;
+
+    struct Run {    // a dash (to > from) or a dot along one pattern, drawing units
+        double from, to;
+    };
+    struct Place {
+        double at;  // along one pattern, drawing units
+        const RS_Graphic::DxfLineTypeElement* element;
+        const LC_Shx::Shape* shape;
+    };
+    std::vector<Run> runs;
+    std::vector<Place> places;
+    double period = 0., reach = 0.;     // reach: the farthest a shape gets from its place
+    if (lt != nullptr && scale > 0.) {
+        for (size_t i = 0; i < lt->pattern.size(); ++i) {
+            const double length = std::abs(lt->pattern[i]) * scale;
+            if (lt->pattern[i] >= 0.)
+                runs.push_back({period, period + length});
+            period += length;
+            if (i >= lt->elements.size() || !(lt->elements[i].flags & 4))
+                continue;
+            const RS_Graphic::DxfLineTypeElement& el = lt->elements[i];
+            const LC_Shx::Shape* shape = LC_Shx::find(el.styleFont, graphic->getFilename(), el.shape);
+            if (shape == nullptr || shape->empty())
+                continue;
+            double size = 0.;
+            for (const LC_Shx::Stroke& stroke: *shape)
+                for (const LC_Shx::Point& p: stroke)
+                    size = std::max(size, std::hypot(p.x, p.y));
+            reach = std::max(reach, (std::hypot(el.x, el.y) + size * std::abs(el.scale != 0. ? el.scale : 1.)) * scale);
+            places.push_back({period, &el, shape});
+        }
+    }
+
+    std::vector<const RS_Entity*> pieces;
+    if (e->rtti() == RS2::EntityPolyline) {
+        for (const RS_Entity* segment: *static_cast<RS_Polyline*>(e))
+            if (segment != nullptr)
+                pieces.push_back(segment);
+    } else {
+        pieces.push_back(e);
+    }
+
+    const RS_Pen pen = painter->getPen();
+    RS_Pen solid = pen;
+    solid.setLineType(RS2::SolidLine);
+    painter->setPen(solid);
+
+    // part [a, b] of a piece, as a line or as chords within half a pixel of the arc
+    auto drawAlong = [&](const RS_Entity* piece, double a, double b) {
+        RS_Vector p, q;
+        double angle = 0.;
+        if (piece->rtti() == RS2::EntityLine) {
+            if (pointAlong(piece, a, p, angle) && pointAlong(piece, b, q, angle))
+                painter->drawLine(toGui(p), toGui(q));
+            return;
+        }
+        const double r = piece->rtti() == RS2::EntityArc ? static_cast<const RS_Arc*>(piece)->getRadius()
+                       : piece->rtti() == RS2::EntityCircle ? static_cast<const RS_Circle*>(piece)->getRadius() : 0.;
+        const double rPx = toGuiDX(r);
+        const double step = rPx > 1. ? 2. * std::acos(std::max(-1., 1. - 0.5 / rPx)) * r : b - a;
+        const int n = std::min(4096, std::max(1, int(std::ceil((b - a) / std::max(step, 1e-12)))));
+        if (!pointAlong(piece, a, p, angle))
+            return;
+        RS_Vector previous = toGui(p);
+        for (int i = 1; i <= n; ++i) {
+            if (!pointAlong(piece, a + (b - a) * i / n, q, angle))
+                return;
+            const RS_Vector gui = toGui(q);
+            painter->drawLine(previous, gui);
+            previous = gui;
+        }
+    };
+    auto drawShape = [&](const RS_Entity* piece, double along, const Place& place) {
+        RS_Vector at;
+        double angle = 0.;
+        if (!pointAlong(piece, along, at, angle))
+            return;
+        const RS_Graphic::DxfLineTypeElement& el = *place.element;
+        const RS_Vector origin = at + RS_Vector(el.x, el.y).rotate(angle) * scale;
+        const double turn = RS_Math::deg2rad(el.rotation) + ((el.flags & 1) ? 0. : angle);
+        const double size = (el.scale != 0. ? el.scale : 1.) * scale;
+        const double c = std::cos(turn) * size, s = std::sin(turn) * size;
+        for (const LC_Shx::Stroke& stroke: *place.shape) {
+            RS_Vector previous;
+            for (size_t j = 0; j < stroke.size(); ++j) {
+                const LC_Shx::Point& p = stroke[j];
+                const RS_Vector gui = toGui(origin + RS_Vector(p.x * c - p.y * s, p.x * s + p.y * c));
+                if (j > 0)
+                    painter->drawLine(previous, gui);
+                previous = gui;
+            }
+        }
+    };
+
+    // the view in drawing units grown by the reach (printing: everything)
+    const bool cull = !isPrinting() && !isPrintPreview();
+    const RS_Vector viewMin = toGraph(0, getHeight()) - RS_Vector(reach, reach);
+    const RS_Vector viewMax = toGraph(getWidth(), 0) + RS_Vector(reach, reach);
+    for (const RS_Entity* piece: pieces) {
+        if (piece->rtti() != RS2::EntityLine && piece->rtti() != RS2::EntityArc && piece->rtti() != RS2::EntityCircle)
+            continue;   // not in a polyline from a file
+        const double length = piece->getLength();
+        if (!(length > 0.))
+            continue;
+        double from = 0., to = length;      // the part of the piece in view
+        if (cull) {
+            bool visible = true;
+            if (piece->rtti() == RS2::EntityLine) {
+                const auto* line = static_cast<const RS_Line*>(piece);
+                double t0 = 0., t1 = 1.;
+                visible = clipToBox(line->getStartpoint(), line->getEndpoint(), viewMin, viewMax, t0, t1);
+                from = t0 * length;
+                to = t1 * length;
+            } else {
+                visible = piece->getMax().x >= viewMin.x && piece->getMin().x <= viewMax.x
+                          && piece->getMax().y >= viewMin.y && piece->getMin().y <= viewMax.y;
+            }
+            if (!visible)
+                continue;
+        }
+        const double whole = period > RS_TOLERANCE ? std::floor(length / period + 1e-9) : 0.;
+        const double first = std::max(0., std::floor((from - reach) / std::max(period, RS_TOLERANCE)) - 1.);
+        const double last = std::min(whole - 1., std::ceil((to + reach) / std::max(period, RS_TOLERANCE)) + 1.);
+        if (whole < 1. || last - first > 200000.) {
+            drawAlong(piece, 0., length);      // shorter than one pattern (or a pattern far too fine): solid
+            continue;
+        }
+        const double lead = (length - whole * period) / 2.;
+        if (lead > 0.) {
+            drawAlong(piece, 0., lead);
+            drawAlong(piece, length - lead, length);
+        }
+        for (double r = first; r <= last; r += 1.) {
+            const double base = lead + r * period;
+            for (const Run& run: runs) {
+                if (run.to > run.from) {
+                    drawAlong(piece, base + run.from, base + run.to);
+                } else {    // a dot
+                    RS_Vector p;
+                    double angle = 0.;
+                    if (pointAlong(piece, base + run.from, p, angle)) {
+                        const RS_Vector gui = toGui(p);
+                        painter->drawLine(gui, gui + RS_Vector(1., 0.));
+                    }
+                }
+            }
+            for (const Place& place: places)
+                drawShape(piece, base + place.at, place);
+        }
+    }
+    painter->setPen(pen);
 }
 
 void RS_GraphicView::drawEntityHighlighted(RS_Entity* e, bool highlighted)

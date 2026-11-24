@@ -236,6 +236,7 @@ HEADERS += \
     lib/gui/rs_graphicview.h \
     lib/gui/rs_grid.h \
     lib/gui/rs_linetypepattern.h \
+    lib/gui/lc_shxshapes.h \
     lib/gui/rs_mainwindowinterface.h \
     lib/gui/rs_painter.h \
     lib/gui/rs_painterqt.h \
@@ -388,6 +389,7 @@ SOURCES += \
     lib/gui/rs_graphicview.cpp \
     lib/gui/rs_grid.cpp \
     lib/gui/rs_linetypepattern.cpp \
+    lib/gui/lc_shxshapes.cpp \
     lib/gui/rs_painter.cpp \
     lib/gui/rs_painterqt.cpp \
     lib/gui/rs_staticgraphicview.cpp \
