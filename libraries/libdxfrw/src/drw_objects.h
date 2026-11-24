@@ -257,7 +257,7 @@ public:
 
     //! Shape or text drawn after a dash of a complex linetype, codes 74 75 340 46 50 44 45 9
     struct Element {
-        int flags = 0;              /*!< 74: 2 text, 4 shape, 1 absolute rotation; 0 none */
+        int flags = 0;              /*!< 74: 2 text, 4 shape, 1 absolute rotation, 8 upright (U=); 0 none */
         int shape = 0;              /*!< 75: shape number, 0 for text */
         duint32 styleHandle = 0;    /*!< 340 as read (the STYLE table follows LTYPE) */
         double scale = 1.0;         /*!< 46 */

@@ -34,11 +34,12 @@ class QSize;
  * The table is RS_Graphic::getDxfLineTypes(): what is in it is drawn in drawing units x $LTSCALE x the entity's
  * scale and written to DXF as it is. .lin files: AutoCAD's format ("*NAME,description" then "A,dash,gap,..." with
  * [SHAPE,file.shx,S=,R=,A=,X=,Y=] and ["TEXT",STYLE,S=,R=,U=,X=,Y=] elements), read the way ezdxf's
- * tools/complex_ltype.py compiles them (U= taken as R=). LibreCAD ships no .lin: the files found are the drawing's
- * folder, LibreCAD's "linetypes" folders and installed Autodesk products (DWG TrueView: dwgviewr.lin,
- * dwgviewriso.lin), plus LibreCAD's own set (RS_FilterDXFRW::builtInLineTypes).
+ * tools/complex_ltype.py compiles them, but U= sets the upright flag (74 bit 8, ezdxf takes it as R=). LibreCAD
+ * ships no .lin: the files found are the drawing's folder, LibreCAD's "linetypes" folders and installed Autodesk
+ * products (DWG TrueView: dwgviewr.lin, dwgviewriso.lin), plus LibreCAD's own set (RS_FilterDXFRW::builtInLineTypes).
  * Gotchas: a shape element needs its .shx to be found (as in AutoCAD, the linetype is refused without it). Text
- * elements are drawn since 2026-11-24 (user "เดินต่อ กับ linetype", elementStrokes).
+ * elements are drawn since 2026-11-24 (user "เดินต่อ กับ linetype", elementStrokes), upright (U=) ones the same
+ * evening (RS_GraphicView::drawComplexLineType).
  */
 namespace LC_LineTypes {
 

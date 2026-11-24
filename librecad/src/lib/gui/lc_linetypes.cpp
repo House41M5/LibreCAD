@@ -126,8 +126,11 @@ QString parseElement(const QString& token, const QString& linDir, const QString&
             return tr("bad value %1").arg(parts[i]);
         if (key == "s") {
             el.scale = v;
-        } else if (key == "r" || key == "u") {    // U (upright) as R, as ezdxf compiles it
+        } else if (key == "r") {
             el.rotation = v;
+        } else if (key == "u") {    // upright: 74 bit 8 (ODA setShapeIsUprightAt; ezdxf 1.4 compiles U as R)
+            el.rotation = v;
+            el.flags |= 8;
         } else if (key == "a") {
             el.rotation = v;
             el.flags |= 1;

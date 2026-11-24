@@ -1436,9 +1436,17 @@ bool clipToBox(const RS_Vector& a, const RS_Vector& b, const RS_Vector& lo, cons
  * of 10.1 and 10.2 (rtsuite\ltshapes\mktexttest.py); ZIGZAG's first dash (.0001) did not show it. A circle instead
  * holds round(circumference / pattern) patterns, at least 2, stretched to fit it from angle 0 (ltcircle.py: the texts
  * of radius 12 at 91.5, 211.5, 331.5 degrees); one shorter than a pattern is solid.
+ * Upright elements (U= of a .lin, 74 bit 8: GAS_LINE and HOT_WATER_SUPPLY of acadiso.lin have it), measured the same
+ * evening (user "เดินต่อ linetype", mktexttest.py upright*, mkzigtest.py upright): where the piece runs to the left
+ * at the element's place (cos of the direction < 0 - straight up or down does not), a text turns 180 degrees around
+ * the pattern's point of symmetry half a pattern after the middle of its first dash (on a line that is the text the
+ * pattern laid from the other end puts there: GA after a short dash stays after it, above the line; on a circle it
+ * stays where it was, upside up: texts of r 20 at 45-65 and 117-137 degrees) and a shape around its own place
+ * (ZIGZAG ends in a triangle). The direction of the piece decides, not the text's: U=30 on a line at 70 degrees stays
+ * at 100, U=-30 at 110 turns to 260.
  * Gotchas: a polyline restarts the pattern at each vertex (AutoCAD PLINEGEN off - the flag is not read); DXF 50 of a
  * LTYPE element is degrees (dwg2dxf and ezdxf both write 180.0 for r=180); scale 0 (ezdxf writes it for a .lin shape
- * with no s=) is 1; a shape file not found leaves its shapes as gaps; text is not turned upright (U= is read as R=).
+ * with no s=) is 1; a shape file not found leaves its shapes as gaps.
  */
 void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, const QString& lineType, double scale)
 {
@@ -1526,14 +1534,23 @@ void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, cons
     };
     // (a circle's patterns are stretched to fit it, not the x offset of a shape / text: the texts on TrueView's circles
     // lie .77 degree on average from that, 1.29 with the offset stretched too)
-    auto drawShape = [&](const RS_Entity* piece, double along, const Place& place) {
+    // middle: along the piece, the point of symmetry of this pattern half a pattern after the middle of its first dash
+    // - an upright text where the piece runs to the left turns over around it, a shape around its own place
+    auto drawShape = [&](const RS_Entity* piece, double along, double middle, const Place& place) {
         RS_Vector at;
         double angle = 0.;
         if (!pointAlong(piece, along, at, angle))
             return;
         const RS_Graphic::DxfLineTypeElement& el = *place.element;
-        const RS_Vector origin = at + RS_Vector(el.x, el.y).rotate(angle) * scale;
-        const double turn = RS_Math::deg2rad(el.rotation) + ((el.flags & 1) ? 0. : angle);
+        RS_Vector origin = at + RS_Vector(el.x, el.y).rotate(angle) * scale;
+        double turn = RS_Math::deg2rad(el.rotation) + ((el.flags & 1) ? 0. : angle);
+        if ((el.flags & 8) && !(el.flags & 1) && std::cos(angle) < -1e-9) {
+            turn += M_PI;
+            RS_Vector pivot;
+            double unused = 0.;
+            if ((el.flags & 2) && pointAlong(piece, middle, pivot, unused))
+                origin = pivot * 2. - origin;
+        }
         const double c = std::cos(turn) * scale, s = std::sin(turn) * scale;    // strokes come sized
         for (const LC_Shx::Stroke& stroke: *place.shape) {
             RS_Vector previous;
@@ -1614,7 +1631,7 @@ void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, cons
                 }
             }
             for (const Place& place: places)
-                drawShape(piece, base + place.at * stretch, place);
+                drawShape(piece, base + place.at * stretch, base + (halfDash + period / 2.) * stretch, place);
         }
     }
     painter->setPen(pen);
