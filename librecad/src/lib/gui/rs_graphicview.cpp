@@ -1057,6 +1057,17 @@ void RS_GraphicView::drawLayer3(RS_Painter *painter) {
  *	Returns:			void
  */
 
+namespace {
+// e is part of a text (its letters), a hatch or a dimension: their lines keep LibreCAD's own dashes
+bool insideTextHatchOrDimension(const RS_Entity* e)
+{
+    for (const RS_EntityContainer* p = e->getParent(); p != nullptr; p = p->getParent())
+        if (p->rtti() >= RS2::EntityMText && p->rtti() <= RS2::EntityHatch)    // texts, dimensions, hatch (rs.h)
+            return true;
+    return false;
+}
+} // namespace
+
 void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& patternOffset)
 {
     penShapeLineType.clear();
@@ -1143,18 +1154,21 @@ void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& p
                 pen.setLineType(RS2::SolidLine);
             } else {
                 pen.setScreenPattern(screen);
-                // shapes in it (ZIGZAG): drawEntity draws it all (drawComplexLineType), the entity draws nothing -
-                // not when the pattern is under 3 pixels and drawn solid; ellipses, splines ...: dashes as before
+                // shapes or text in it (ZIGZAG, GAS_LINE) and plain dashes (HIDDEN, CENTER ...: 158,310 entities in the 36
+                // drawings of the kit, 2026-11-24 step 23): drawEntity draws it all as AutoCAD lays it out
+                // (drawComplexLineType), the entity draws nothing - not when the pattern is under 3 pixels and drawn
+                // solid; ellipses, splines ...: dashes as before; plain dashes in a text, hatch or dimension also as
+                // before (DWG TrueView draws letters solid, and theirs are shorter than a pattern here)
                 const RS2::EntityType type = e->rtti();
                 const bool drawnHere = type == RS2::EntityLine || type == RS2::EntityArc
                                        || type == RS2::EntityCircle || type == RS2::EntityPolyline;
-                for (const RS_Graphic::DxfLineTypeElement& el: lt->elements) {
-                    if (drawnHere && (el.flags & 6)) {      // a shape or a text (GAS_LINE)
-                        penShapeLineType = lt->name;
-                        penShapeScale = ltscale * pen.getLineTypeScale();
-                        pen.setLineType(RS2::NoPen);    // selected / highlighted below: their own pen, over it
-                        break;
-                    }
+                bool shapes = false;
+                for (const RS_Graphic::DxfLineTypeElement& el: lt->elements)
+                    shapes = shapes || (el.flags & 6) != 0;     // a shape or a text (GAS_LINE)
+                if (drawnHere && (shapes || !insideTextHatchOrDimension(e))) {
+                    penShapeLineType = lt->name;
+                    penShapeScale = ltscale * pen.getLineTypeScale();
+                    pen.setLineType(RS2::NoPen);    // selected / highlighted below: their own pen, over it
                 }
             }
         }
@@ -1444,6 +1458,12 @@ bool clipToBox(const RS_Vector& a, const RS_Vector& b, const RS_Vector& lo, cons
  * stays where it was, upside up: texts of r 20 at 45-65 and 117-137 degrees) and a shape around its own place
  * (ZIGZAG ends in a triangle). The direction of the piece decides, not the text's: U=30 on a line at 70 degrees stays
  * at 100, U=-30 at 110 turns to 260.
+ * Plain linetypes (HIDDEN, DASHED, CENTER ... of the drawing's LTYPE table) come here too since 2026-11-24 step 23
+ * (user "เดินต่อ linetype"; LibreCAD began each piece with a whole dash and ended it wherever the pattern ran out):
+ * TrueView 2027 lays them by the same rules (rtsuite\ltshapes\mksimpletest.py: CENTER lines of 120 / 160 end in
+ * dashes of 25.1 / 19.7 on both sides, one of 40 is solid, a polyline restarts at each vertex, a circle of r 20 holds
+ * 2 patterns from angle 0, one of r 7 is solid) - except a pattern starting with a dot (DOT): a line of 100 has dots
+ * at 0, 8.725 ... 91.275 and 100, no solid rest. Not for the lines of a text, hatch or dimension (setPenForEntity).
  * Gotchas: a polyline restarts the pattern at each vertex (AutoCAD PLINEGEN off - the flag is not read); DXF 50 of a
  * LTYPE element is degrees (dwg2dxf and ezdxf both write 180.0 for r=180); scale 0 (ezdxf writes it for a .lin shape
  * with no s=) is 1; a shape file not found leaves its shapes as gaps.
@@ -1492,6 +1512,9 @@ void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, cons
     // half the first dash of the pattern ("A" alignment: a pattern starts with a dash), drawing units
     const double halfDash = lt != nullptr && !lt->pattern.empty() && lt->pattern[0] > 0. && period > 0.
                             ? lt->pattern[0] * scale / 2. : 0.;
+    // a pattern that starts with a dot (DOT: A,0,-6.35): a line or arc ends in that dot at each end, no solid rest
+    const bool dotFirst = lt != nullptr && !lt->pattern.empty() && lt->pattern[0] >= 0. && !(halfDash > 0.)
+                          && period > 0.;
 
     std::vector<const RS_Entity*> pieces;
     if (e->rtti() == RS2::EntityPolyline) {
@@ -1530,6 +1553,14 @@ void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, cons
             const RS_Vector gui = toGui(q);
             painter->drawLine(previous, gui);
             previous = gui;
+        }
+    };
+    auto drawDot = [&](const RS_Entity* piece, double at) {
+        RS_Vector p;
+        double angle = 0.;
+        if (pointAlong(piece, at, p, angle)) {
+            const RS_Vector gui = toGui(p);
+            painter->drawLine(gui, gui + RS_Vector(1., 0.));
         }
     };
     // (a circle's patterns are stretched to fit it, not the x offset of a shape / text: the texts on TrueView's circles
@@ -1609,25 +1640,24 @@ void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, cons
         const double lead = closed ? 0. : (length - whole * period) / 2.;
         const double shift = closed ? 0. : halfDash;
         const double start = lead - shift;
-        if (lead + shift > 0.) {
+        if (!closed && dotFirst) {      // the first dot of the patterns moves to the start, one more at the end
+            drawDot(piece, 0.);
+            drawDot(piece, length);
+        } else if (lead + shift > 0.) {
             drawAlong(piece, 0., lead + shift);
             drawAlong(piece, length - lead - shift, length);
         }
         for (double r = first; r <= last; r += 1.) {
             const double base = start + r * step;
-            for (const Run& run: runs) {
+            for (size_t k = 0; k < runs.size(); ++k) {
+                const Run& run = runs[k];
                 if (run.to > run.from) {
                     const double a = std::max(0., base + run.from * stretch);
                     const double b = std::min(length, base + run.to * stretch);
                     if (b > a)
                         drawAlong(piece, a, b);
-                } else {    // a dot
-                    RS_Vector p;
-                    double angle = 0.;
-                    if (pointAlong(piece, base + run.from * stretch, p, angle)) {
-                        const RS_Vector gui = toGui(p);
-                        painter->drawLine(gui, gui + RS_Vector(1., 0.));
-                    }
+                } else if (!(dotFirst && !closed && r == 0. && k == 0)) {    // a dot (that first one: at the start)
+                    drawDot(piece, base + run.from * stretch);
                 }
             }
             for (const Place& place: places)
