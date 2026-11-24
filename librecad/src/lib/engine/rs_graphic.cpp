@@ -916,6 +916,13 @@ const RS_Graphic::DxfLineType* RS_Graphic::findDxfLineType(const QString& name) 
     return it == dxfLineTypeIndex.constEnd() ? nullptr : &dxfLineTypes[it.value()];
 }
 
+void RS_Graphic::setDxfLineTypes(const std::vector<DxfLineType>& lts) {
+    dxfLineTypes.clear();
+    dxfLineTypeIndex.clear();
+    for (const DxfLineType& lt: lts)
+        addDxfLineType(lt);
+}
+
 
 
 /**

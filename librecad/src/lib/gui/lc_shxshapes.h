@@ -13,6 +13,7 @@
 #define LC_SHXSHAPES_H
 
 #include <map>
+#include <string>
 #include <vector>
 
 class QString;
@@ -43,8 +44,11 @@ using Shape = std::vector<Stroke>;
 /** shape number -> its codes, arguments decoded (signed where the format is signed) */
 using Codes = std::map<int, std::vector<int>>;
 
-/** bytes of an "AutoCAD-86 shapes 1.0/1.1" file -> codes of each shape; false: not such a file */
-bool parse(const std::vector<unsigned char>& data, Codes& codes);
+/** shape name (upper case, as a .lin file names it: ZIG) -> its number */
+using Names = std::map<std::string, int>;
+
+/** bytes of an "AutoCAD-86 shapes 1.0/1.1" file -> codes of each shape (and their names); false: not such a file */
+bool parse(const std::vector<unsigned char>& data, Codes& codes, Names* names = nullptr);
 
 /** strokes of shape `number` (sub-shapes followed); empty if there is no such shape */
 Shape render(const Codes& codes, int number);
@@ -54,6 +58,13 @@ Shape render(const Codes& codes, int number);
  * above and cached (a miss too). drawingFile: the open drawing, its folder is searched first. nullptr: not found.
  */
 const Shape* find(const QString& fontFile, const QString& drawingFile, int number);
+
+/**
+ * Number of the shape called `name` in `fontFile` (a .lin file names shapes: [ZIG,ltypeshp.shx]), looked up as find()
+ * does; fontFile may be a full path (the .lin file's folder). 0: no such file or shape.
+ * kai fork 2026-11-24 (user: "จัดการ Line type มีเหมือน autocad" - Load from a .lin file).
+ */
+int shapeNumber(const QString& fontFile, const QString& drawingFile, const QString& name);
 
 } // namespace LC_Shx
 

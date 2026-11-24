@@ -183,6 +183,7 @@ public:
 
     static RS2::LineType nameToLineType(const QString& name);
     static QString lineTypeToName(RS2::LineType lineType);
+    static std::vector<RS_Graphic::DxfLineType> builtInLineTypes();
     //static QString lineTypeToDescription(RS2::LineType lineType);
 
     static RS2::LineWidth numberToWidth(DRW_LW_Conv::lineWidth lw);

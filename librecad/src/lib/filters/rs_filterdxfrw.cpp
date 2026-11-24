@@ -1810,6 +1810,53 @@ void RS_FilterDXFRW::writeHeader(DRW_Header& data){
     data.addStr("$CLAYER", (graphic->getActiveLayer()->getName()).toUtf8().data(), 8);
 }
 
+/**
+ * LibreCAD's own linetypes as DXF LTYPE entries (drawing units, the values written to every DXF): written by
+ * writeLTypes() unless the drawing defines the name itself, and offered by the Linetype Manager (Load...).
+ */
+std::vector<RS_Graphic::DxfLineType> RS_FilterDXFRW::builtInLineTypes() {
+    struct Def {
+        const char* name;
+        const char* description;
+        std::vector<double> pattern;
+    };
+    static const Def defs[] = {
+        {"DOT", "Dot . . . . . . . . . . . . . . . . . . . . . .", {0.0, -6.35}},
+        {"DOTTINY", "Dot (.15x) .....................................", {0.0, -0.9525}},
+        {"DOT2", "Dot (.5x) .....................................", {0.0, -3.175}},
+        {"DOTX2", "Dot (2x) .  .  .  .  .  .  .  .  .  .  .  .  .", {0.0, -12.7}},
+        {"DASHED", "Dashed _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _", {12.7, -6.35}},
+        {"DASHEDTINY", "Dashed (.15x) _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _", {1.905, -0.9525}},
+        {"DASHED2", "Dashed (.5x) _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _", {6.35, -3.175}},
+        {"DASHEDX2", "Dashed (2x) ____  ____  ____  ____  ____  ___", {25.4, -12.7}},
+        {"DASHDOT", "Dash dot __ . __ . __ . __ . __ . __ . __ . __", {12.7, -6.35, 0.0, -6.35}},
+        {"DASHDOTTINY", "Dash dot (.15x) _._._._._._._._._._._._._._._.", {1.905, -0.9525, 0.0, -0.9525}},
+        {"DASHDOT2", "Dash dot (.5x) _._._._._._._._._._._._._._._.", {6.35, -3.175, 0.0, -3.175}},
+        {"DASHDOTX2", "Dash dot (2x) ____  .  ____  .  ____  .  ___", {25.4, -12.7, 0.0, -12.7}},
+        {"DIVIDE", "Divide ____ . . ____ . . ____ . . ____ . . ____", {12.7, -6.35, 0.0, -6.35, 0.0, -6.35}},
+        {"DIVIDETINY", "Divide (.15x) __..__..__..__..__..__..__..__.._", {1.905, -0.9525, 0.0, -0.9525, 0.0, -0.9525}},
+        {"DIVIDE2", "Divide (.5x) __..__..__..__..__..__..__..__.._", {6.35, -3.175, 0.0, -3.175, 0.0, -3.175}},
+        {"DIVIDEX2", "Divide (2x) ________  .  .  ________  .  .  _", {25.4, -12.7, 0.0, -12.7, 0.0, -12.7}},
+        {"BORDER", "Border __ __ . __ __ . __ __ . __ __ . __ __ .", {12.7, -6.35, 12.7, -6.35, 0.0, -6.35}},
+        {"BORDERTINY", "Border (.15x) __.__.__.__.__.__.__.__.__.__.__.", {1.905, -0.9525, 1.905, -0.9525, 0.0, -0.9525}},
+        {"BORDER2", "Border (.5x) __.__.__.__.__.__.__.__.__.__.__.", {6.35, -3.175, 6.35, -3.175, 0.0, -3.175}},
+        {"BORDERX2", "Border (2x) ____  ____  .  ____  ____  .  ___", {25.4, -12.7, 25.4, -12.7, 0.0, -12.7}},
+        {"CENTER", "Center ____ _ ____ _ ____ _ ____ _ ____ _ ____", {31.75, -6.35, 6.35, -6.35}},
+        {"CENTERTINY", "Center (.15x) ___ _ ___ _ ___ _ ___ _ ___ _ ___", {4.7625, -0.9525, 0.9525, -0.9525}},
+        {"CENTER2", "Center (.5x) ___ _ ___ _ ___ _ ___ _ ___ _ ___", {19.05, -3.175, 3.175, -3.175}},
+        {"CENTERX2", "Center (2x) ________  __  ________  __  _____", {63.5, -12.7, 12.7, -12.7}}
+    };
+    std::vector<RS_Graphic::DxfLineType> lts;
+    for (const Def& d: defs) {
+        RS_Graphic::DxfLineType lt;
+        lt.name = QString::fromLatin1(d.name);
+        lt.description = QString::fromLatin1(d.description);
+        lt.pattern = d.pattern;
+        lts.push_back(lt);
+    }
+    return lts;
+}
+
 void RS_FilterDXFRW::writeLTypes(){
     DRW_LType ltype;
     // a linetype the file defined itself is written below as read, not with the built-in pattern
@@ -1826,268 +1873,14 @@ void RS_FilterDXFRW::writeLTypes(){
     ltype.name = "ByBlock";
     putBuiltIn(&ltype);
 
-    ltype.name = "DOT";
-    ltype.desc = "Dot . . . . . . . . . . . . . . . . . . . . . .";
-    ltype.size = 2;
-	ltype.length = 6.35;
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-6.35);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "DOTTINY";
-    ltype.desc = "Dot (.15x) .....................................";
-    ltype.size = 2;
-    ltype.length = 0.9525;
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-0.9525);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "DOT2";
-    ltype.desc = "Dot (.5x) .....................................";
-    ltype.size = 2;
-    ltype.length = 3.175;
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-3.175);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "DOTX2";
-    ltype.desc = "Dot (2x) .  .  .  .  .  .  .  .  .  .  .  .  .";
-    ltype.size = 2;
-    ltype.length = 12.7;
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-12.7);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "DASHED";
-    ltype.desc = "Dashed _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _";
-    ltype.size = 2;
-    ltype.length = 19.05;
-    ltype.path.push_back(12.7);
-    ltype.path.push_back(-6.35);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "DASHEDTINY";
-    ltype.desc = "Dashed (.15x) _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _";
-    ltype.size = 2;
-    ltype.length = 2.8575;
-    ltype.path.push_back(1.905);
-    ltype.path.push_back(-0.9525);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "DASHED2";
-    ltype.desc = "Dashed (.5x) _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _";
-    ltype.size = 2;
-    ltype.length = 9.525;
-    ltype.path.push_back(6.35);
-    ltype.path.push_back(-3.175);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "DASHEDX2";
-    ltype.desc = "Dashed (2x) ____  ____  ____  ____  ____  ___";
-    ltype.size = 2;
-    ltype.length = 38.1;
-    ltype.path.push_back(25.4);
-    ltype.path.push_back(-12.7);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "DASHDOT";
-    ltype.desc = "Dash dot __ . __ . __ . __ . __ . __ . __ . __";
-    ltype.size = 4;
-    ltype.length = 25.4;
-    ltype.path.push_back(12.7);
-    ltype.path.push_back(-6.35);
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-6.35);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "DASHDOTTINY";
-    ltype.desc = "Dash dot (.15x) _._._._._._._._._._._._._._._.";
-    ltype.size = 4;
-    ltype.length = 3.81;
-    ltype.path.push_back(1.905);
-    ltype.path.push_back(-0.9525);
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-0.9525);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "DASHDOT2";
-    ltype.desc = "Dash dot (.5x) _._._._._._._._._._._._._._._.";
-    ltype.size = 4;
-    ltype.length = 12.7;
-    ltype.path.push_back(6.35);
-    ltype.path.push_back(-3.175);
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-3.175);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "DASHDOTX2";
-    ltype.desc = "Dash dot (2x) ____  .  ____  .  ____  .  ___";
-    ltype.size = 4;
-    ltype.length = 50.8;
-    ltype.path.push_back(25.4);
-    ltype.path.push_back(-12.7);
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-12.7);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "DIVIDE";
-    ltype.desc = "Divide ____ . . ____ . . ____ . . ____ . . ____";
-    ltype.size = 6;
-    ltype.length = 31.75;
-    ltype.path.push_back(12.7);
-    ltype.path.push_back(-6.35);
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-6.35);
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-6.35);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "DIVIDETINY";
-    ltype.desc = "Divide (.15x) __..__..__..__..__..__..__..__.._";
-    ltype.size = 6;
-    ltype.length = 4.7625;
-    ltype.path.push_back(1.905);
-    ltype.path.push_back(-0.9525);
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-0.9525);
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-0.9525);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "DIVIDE2";
-    ltype.desc = "Divide (.5x) __..__..__..__..__..__..__..__.._";
-    ltype.size = 6;
-    ltype.length = 15.875;
-    ltype.path.push_back(6.35);
-    ltype.path.push_back(-3.175);
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-3.175);
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-3.175);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "DIVIDEX2";
-    ltype.desc = "Divide (2x) ________  .  .  ________  .  .  _";
-    ltype.size = 6;
-    ltype.length = 63.5;
-    ltype.path.push_back(25.4);
-    ltype.path.push_back(-12.7);
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-12.7);
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-12.7);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "BORDER";
-    ltype.desc = "Border __ __ . __ __ . __ __ . __ __ . __ __ .";
-    ltype.size = 6;
-    ltype.length = 44.45;
-    ltype.path.push_back(12.7);
-    ltype.path.push_back(-6.35);
-    ltype.path.push_back(12.7);
-    ltype.path.push_back(-6.35);
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-6.35);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "BORDERTINY";
-    ltype.desc = "Border (.15x) __.__.__.__.__.__.__.__.__.__.__.";
-    ltype.size = 6;
-    ltype.length = 6.6675;
-    ltype.path.push_back(1.905);
-    ltype.path.push_back(-0.9525);
-    ltype.path.push_back(1.905);
-    ltype.path.push_back(-0.9525);
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-0.9525);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "BORDER2";
-    ltype.desc = "Border (.5x) __.__.__.__.__.__.__.__.__.__.__.";
-    ltype.size = 6;
-    ltype.length = 22.225;
-    ltype.path.push_back(6.35);
-    ltype.path.push_back(-3.175);
-    ltype.path.push_back(6.35);
-    ltype.path.push_back(-3.175);
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-3.175);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "BORDERX2";
-    ltype.desc = "Border (2x) ____  ____  .  ____  ____  .  ___";
-    ltype.size = 6;
-    ltype.length = 88.9;
-    ltype.path.push_back(25.4);
-    ltype.path.push_back(-12.7);
-    ltype.path.push_back(25.4);
-    ltype.path.push_back(-12.7);
-    ltype.path.push_back(0.0);
-    ltype.path.push_back(-12.7);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "CENTER";
-    ltype.desc = "Center ____ _ ____ _ ____ _ ____ _ ____ _ ____";
-    ltype.size = 4;
-    ltype.length = 50.8;
-    ltype.path.push_back(31.75);
-    ltype.path.push_back(-6.35);
-    ltype.path.push_back(6.35);
-    ltype.path.push_back(-6.35);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "CENTERTINY";
-    ltype.desc = "Center (.15x) ___ _ ___ _ ___ _ ___ _ ___ _ ___";
-    ltype.size = 4;
-    ltype.length = 7.62;
-    ltype.path.push_back(4.7625);
-    ltype.path.push_back(-0.9525);
-    ltype.path.push_back(0.9525);
-    ltype.path.push_back(-0.9525);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "CENTER2";
-    ltype.desc = "Center (.5x) ___ _ ___ _ ___ _ ___ _ ___ _ ___";
-    ltype.size = 4;
-    ltype.length = 28.575;
-    ltype.path.push_back(19.05);
-    ltype.path.push_back(-3.175);
-    ltype.path.push_back(3.175);
-    ltype.path.push_back(-3.175);
-    putBuiltIn(&ltype);
-
-    ltype.path.clear();
-    ltype.name = "CENTERX2";
-    ltype.desc = "Center (2x) ________  __  ________  __  _____";
-    ltype.size = 4;
-    ltype.length = 101.6;
-    ltype.path.push_back(63.5);
-    ltype.path.push_back(-12.7);
-    ltype.path.push_back(12.7);
-    ltype.path.push_back(-12.7);
-    putBuiltIn(&ltype);
+    // DOT ... CENTERX2: the same list the Linetype Manager offers as "LibreCAD (built-in)"
+    for (const RS_Graphic::DxfLineType& lt: builtInLineTypes()) {
+        ltype.reset();
+        ltype.name = lt.name.toStdString();
+        ltype.desc = lt.description.toStdString();
+        ltype.path = lt.pattern;
+        putBuiltIn(&ltype);
+    }
 
     if (graphic == nullptr)
         return;

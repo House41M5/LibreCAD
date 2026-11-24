@@ -110,6 +110,8 @@
 #include "qg_layerwidget.h"
 #include "lc_layertreewidget.h"
 #include "qg_pentoolbar.h"
+#include "qg_linetypebox.h"
+#include "lc_dlglinetypes.h"
 #include "qg_selectionwidget.h"
 #include "qg_snaptoolbar.h"
 #include "qg_mousewidget.h"
@@ -357,6 +359,15 @@ QC_ApplicationWindow::QC_ApplicationWindow()
 
     connect(penToolBar, SIGNAL(penChanged(RS_Pen)),
             this, SLOT(slotPenChanged(const RS_Pen&)));
+
+    // Line type lists show the active drawing's linetypes and end with "Other..." (the Linetype Manager)
+    QG_LineTypeBox::graphicSource = [this]() -> RS_Graphic* {
+        QC_MDIWindow* m = getMDIWindow();
+        return m != nullptr ? m->getGraphic() : nullptr;
+    };
+    QG_LineTypeBox::openManager = [this](QWidget* parent) {
+        showLineTypeManager(parent);
+    };
 
     auto ctrl_l = new QShortcut(QKeySequence("Ctrl+L"), this);
     connect(ctrl_l, SIGNAL(activated()), actionHandler, SLOT(slotLayersAdd()));
@@ -1636,7 +1647,8 @@ void QC_ApplicationWindow::slotWindowActivated(QMdiSubWindow* w, bool forced)
         // set snapmode from snap toolbar
         //actionHandler->updateSnapMode();
 
-        // set pen from pen toolbar
+        // set pen from pen toolbar (its Line type list from this drawing)
+        penToolBar->refreshLineTypes();
         slotPenChanged(penToolBar->getPen());
 
         pen_wiz->setMdiWindow(m);
@@ -3484,6 +3496,31 @@ void QC_ApplicationWindow::slotViewStatusBar(bool toggle) {
 /**
  * Shows the dialog for general application preferences.
  */
+void QC_ApplicationWindow::slotLineTypeManager() {
+    showLineTypeManager(this);
+}
+
+/**
+ * Linetype Manager of the active drawing, as AutoCAD's: its table and $LTSCALE on OK, and the pen toolbar's
+ * linetype / linetype scale (Current, Current object scale). kai fork 2026-11-24, card libredwg-ltype-text-dwg
+ * step 19 (user: "จัดการ Line type มีเหมือน autocad").
+ */
+void QC_ApplicationWindow::showLineTypeManager(QWidget* parent) {
+    QC_MDIWindow* m = getMDIWindow();
+    RS_Graphic* graphic = m != nullptr ? m->getGraphic() : nullptr;
+    if (graphic == nullptr || penToolBar == nullptr)
+        return;
+    LC_DlgLineTypes dlg(parent != nullptr ? parent : this, graphic, penToolBar->getPen());
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    if (dlg.applyToGraphic()) {
+        graphic->setModified(true);
+        redrawAll();
+    }
+    penToolBar->setLineTypeScale(dlg.currentScale());
+    penToolBar->setLineType(dlg.currentLineType(), dlg.currentLineTypeName());
+}
+
 void QC_ApplicationWindow::slotOptionsGeneral() {
     RS_DIALOGFACTORY->requestOptionsGeneralDialog();
 

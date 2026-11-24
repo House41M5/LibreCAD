@@ -1330,6 +1330,14 @@ bool QG_ActionHandler::command(const QString& cmd)
     if (!e.isAccepted()) {
 
         RS_DEBUG->print("QG_ActionHandler::command: convert cmd to action type");
+        // AutoCAD's LINETYPE / LTYPE: the Linetype Manager (LT is LibreCAD's tangent command)
+        if (c == "linetype" || c == "ltype") {
+            QAction* manager = QC_ApplicationWindow::getAppWindow()->getAction("LineTypeManager");
+            if (manager != nullptr) {
+                manager->trigger();
+                return true;
+            }
+        }
         // command for new action:
         RS2::ActionType type = RS_COMMANDS->cmdToAction(cmd);
         if (type!=RS2::ActionNone) {

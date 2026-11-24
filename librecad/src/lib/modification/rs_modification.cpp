@@ -393,6 +393,7 @@ bool RS_Modification::changeAttributes(
         }
         if (data.changeLineType==true) {
             pen.setLineType(data.pen.getLineType());
+            pen.setLineTypeName(data.pen.getLineTypeName());    // a linetype of the drawing (ZIGZAG)
         }
         if (data.changeWidth==true) {
             pen.setWidth(data.pen.getWidth());

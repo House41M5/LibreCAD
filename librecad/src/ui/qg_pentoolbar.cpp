@@ -119,6 +119,21 @@ void QG_PenToolBar::setLineType(RS2::LineType lineType){
     lineTypeBox->setLineType(lineType);
 }
 
+void QG_PenToolBar::setLineType(RS2::LineType lineType, const QString& name){
+    lineTypeBox->setLineType(lineType, name);
+}
+
+void QG_PenToolBar::setLineTypeScale(double scale){
+    if (scale > 0. && scale != currentPen->getLineTypeScale()) {
+        currentPen->setLineTypeScale(scale);
+        emitPenChanged();
+    }
+}
+
+void QG_PenToolBar::refreshLineTypes(){
+    lineTypeBox->refresh();
+}
+
 void QG_PenToolBar::setLayerWidth(RS2::LineWidth width, bool updateSelection){
     widthBox->setLayerWidth(width);
     if (updateSelection){
@@ -172,6 +187,8 @@ void QG_PenToolBar::slotWidthChanged(RS2::LineWidth w) {
  */
 void QG_PenToolBar::slotLineTypeChanged(RS2::LineType w) {
 	currentPen->setLineType(w);
+	// a linetype of the drawing (ZIGZAG ...): new objects take its name, so they are drawn and saved with it
+	currentPen->setLineTypeName(lineTypeBox->getLineTypeName());
     //printf("  line type changed\n");
 
 	emit penChanged(*currentPen);

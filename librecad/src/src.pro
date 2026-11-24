@@ -237,6 +237,7 @@ HEADERS += \
     lib/gui/rs_grid.h \
     lib/gui/rs_linetypepattern.h \
     lib/gui/lc_shxshapes.h \
+    lib/gui/lc_linetypes.h \
     lib/gui/rs_mainwindowinterface.h \
     lib/gui/rs_painter.h \
     lib/gui/rs_painterqt.h \
@@ -390,6 +391,7 @@ SOURCES += \
     lib/gui/rs_grid.cpp \
     lib/gui/rs_linetypepattern.cpp \
     lib/gui/lc_shxshapes.cpp \
+    lib/gui/lc_linetypes.cpp \
     lib/gui/rs_painter.cpp \
     lib/gui/rs_painterqt.cpp \
     lib/gui/rs_staticgraphicview.cpp \
@@ -837,6 +839,7 @@ HEADERS += ui/lc_actionfactory.h \
     ui/forms/qg_textoptions.h \
     ui/forms/qg_trimamountoptions.h \
     ui/forms/qg_widgetpen.h \
+    ui/forms/lc_dlglinetypes.h \
     ui/lc_centralwidget.h \
     ui/lc_widgetfactory.h \
     ui/twostackedlabels.h \
@@ -941,6 +944,7 @@ SOURCES += ui/lc_actionfactory.cpp \
     ui/forms/qg_textoptions.cpp \
     ui/forms/qg_trimamountoptions.cpp \
     ui/forms/qg_widgetpen.cpp \
+    ui/forms/lc_dlglinetypes.cpp \
     ui/lc_centralwidget.cpp \
     ui/lc_widgetfactory.cpp \
     ui/twostackedlabels.cpp \

@@ -305,7 +305,7 @@ struct Renderer {
 
 } // namespace
 
-bool LC_Shx::parse(const std::vector<unsigned char>& d, Codes& codes)
+bool LC_Shx::parse(const std::vector<unsigned char>& d, Codes& codes, Names* names)
 {
     static const char signature[] = "AutoCAD-86 shapes 1.";
     const size_t start = 0x17;      // after "AutoCAD-86 shapes 1.0\r\n": 0x1A, first, last, count, index
@@ -327,8 +327,15 @@ bool LC_Shx::parse(const std::vector<unsigned char>& d, Codes& codes)
         while (q < end && d[q])     // the shape's name
             ++q;
         std::vector<int> c;
-        if (q < end && decode(d, q + 1, end, c) && number != 0)    // 0: a font's header, no shape
+        if (q < end && decode(d, q + 1, end, c) && number != 0) {   // 0: a font's header, no shape
             codes[number] = std::move(c);
+            if (names != nullptr && q > p) {
+                std::string name(reinterpret_cast<const char*>(d.data() + p), q - p);
+                std::transform(name.begin(), name.end(), name.begin(),
+                               [](unsigned char ch) { return char(ch >= 'a' && ch <= 'z' ? ch - 32 : ch); });
+                names->emplace(name, number);   // the first of a name, as AutoCAD takes it
+            }
+        }
         p = end;
     }
     return !codes.empty();
@@ -352,14 +359,20 @@ LC_Shx::Shape LC_Shx::render(const Codes& codes, int number)
 #include "rs_debug.h"
 #include "rs_system.h"
 
-const LC_Shx::Shape* LC_Shx::find(const QString& fontFile, const QString& drawingFile, int number)
+namespace {
+
+struct Loaded {
+    bool ok = false;
+    LC_Shx::Codes codes;
+    LC_Shx::Names names;
+    std::map<int, LC_Shx::Shape> shapes;
+};
+
+/** the shapes file `fontFile` as find() looks it up, read once (a miss too); nullptr: no font named */
+Loaded* load(const QString& fontFile, const QString& drawingFile)
 {
-    struct Loaded {
-        bool ok = false;
-        Codes codes;
-        std::map<int, Shape> shapes;
-    };
-    static std::map<QString, Loaded> files;    // file name (lower case) | drawing folder -> its shapes; node-stable
+    using namespace LC_Shx;
+    static std::map<QString, Loaded> files;    // file name (lower case) | its own folder | drawing folder; node-stable
 
     const QString font = fontFile.trimmed();
     if (font.isEmpty())
@@ -368,13 +381,14 @@ const LC_Shx::Shape* LC_Shx::find(const QString& fontFile, const QString& drawin
     if (QFileInfo(name).suffix().isEmpty())
         name += ".shx";
     const QString drawingDir = drawingFile.isEmpty() ? QString() : QFileInfo(drawingFile).absolutePath();
-    const QString key = name.toLower() + '|' + drawingDir;
+    const QString ownDir = QFileInfo(font).isAbsolute() ? QFileInfo(font).absolutePath() : QString();
+    const QString key = name.toLower() + '|' + ownDir + '|' + drawingDir;
     auto it = files.find(key);
     if (it == files.end()) {
         Loaded loaded;
         QStringList dirs;
-        if (QFileInfo(font).isAbsolute())
-            dirs << QFileInfo(font).absolutePath();
+        if (!ownDir.isEmpty())
+            dirs << ownDir;
         if (!drawingDir.isEmpty())
             dirs << drawingDir;
         dirs << RS_SYSTEM->getDirectoryList("fonts");
@@ -397,25 +411,42 @@ const LC_Shx::Shape* LC_Shx::find(const QString& fontFile, const QString& drawin
                 continue;
             const QByteArray bytes = f.read(16 << 20);
             const std::vector<unsigned char> data(bytes.begin(), bytes.end());
-            if (parse(data, loaded.codes)) {
+            if (parse(data, loaded.codes, &loaded.names)) {
                 loaded.ok = true;
                 RS_DEBUG->print("LC_Shx::find: %s from %s", qPrintable(name), qPrintable(f.fileName()));
                 break;
             }
             loaded.codes.clear();
+            loaded.names.clear();
         }
         if (!loaded.ok)
             RS_DEBUG->print(RS_Debug::D_WARNING, "LC_Shx::find: no shapes file %s - linetype shapes left as gaps",
                             qPrintable(name));
         it = files.emplace(key, std::move(loaded)).first;
     }
-    Loaded& loaded = it->second;
-    if (!loaded.ok || loaded.codes.find(number) == loaded.codes.end())
+    return &it->second;
+}
+
+} // namespace
+
+const LC_Shx::Shape* LC_Shx::find(const QString& fontFile, const QString& drawingFile, int number)
+{
+    Loaded* loaded = load(fontFile, drawingFile);
+    if (loaded == nullptr || !loaded->ok || loaded->codes.find(number) == loaded->codes.end())
         return nullptr;
-    auto shape = loaded.shapes.find(number);
-    if (shape == loaded.shapes.end())
-        shape = loaded.shapes.emplace(number, render(loaded.codes, number)).first;
+    auto shape = loaded->shapes.find(number);
+    if (shape == loaded->shapes.end())
+        shape = loaded->shapes.emplace(number, render(loaded->codes, number)).first;
     return &shape->second;
+}
+
+int LC_Shx::shapeNumber(const QString& fontFile, const QString& drawingFile, const QString& name)
+{
+    Loaded* loaded = load(fontFile, drawingFile);
+    if (loaded == nullptr || !loaded->ok)
+        return 0;
+    auto it = loaded->names.find(name.trimmed().toUpper().toStdString());
+    return it == loaded->names.end() ? 0 : it->second;
 }
 
 #endif // LC_SHX_NO_QT

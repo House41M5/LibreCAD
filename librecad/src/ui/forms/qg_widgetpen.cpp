@@ -59,17 +59,10 @@ void QG_WidgetPen::setPen(RS_Pen pen, bool showByLayer,
     if (!showUnchanged) {
        cbColor->setColor(pen.getColor());
        cbWidth->setWidth(pen.getWidth());
-       cbLineType->setLineType(pen.getLineType());
+       // a linetype of the drawing (WATERLINE, ZIGZAG) is listed by its name: chosen by it
+       cbLineType->setLineType(pen.getLineType(), pen.getLineTypeName());
     }
-
-    // a linetype from the file shows as its nearest built-in type (WATERLINE as Continuous): name it
-    QString name = showUnchanged ? QString() : pen.getLineTypeName();
-    lLineType->setText(name.isEmpty() ? tr("Line type:") : tr("Line type:") + " " + name);  // 2 lines get clipped
-    if (!name.isEmpty()) {
-        // dialogs pin this widget's minimum width (230 in Line), which clips the name: let it grow to fit
-        bgPen->layout()->invalidate();
-        setMinimumWidth(qMax(minimumWidth(), bgPen->minimumSizeHint().width()));
-    }
+    lLineType->setText(tr("Line type:"));
     // entities only: a layer has no linetype scale in DXF
     lLineTypeScale->setVisible(showByLayer);
     leLineTypeScale->setVisible(showByLayer);
@@ -119,9 +112,8 @@ RS_Pen QG_WidgetPen::getPen() {
     pen.setColor(cbColor->getColor());
     pen.setWidth(cbWidth->getWidth());
     pen.setLineType(cbLineType->getLineType());
-    // the linetype left as it was keeps the file's name (else WATERLINE is saved as CONTINUOUS)
-    if (pen.getLineType() == origPen.getLineType())
-        pen.setLineTypeName(origPen.getLineTypeName());
+    // the drawing's linetype chosen (or kept) by name, else WATERLINE is saved as CONTINUOUS
+    pen.setLineTypeName(cbLineType->getLineTypeName());
     bool ok = false;
     double scale = RS_Math::eval(leLineTypeScale->text(), &ok);
     pen.setLineTypeScale(ok && scale > 0. ? scale : origPen.getLineTypeScale());

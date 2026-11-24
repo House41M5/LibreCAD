@@ -363,6 +363,8 @@ public:
     };
     void addDxfLineType(const DxfLineType& lt);
     const DxfLineType* findDxfLineType(const QString& name) const;
+    /** the whole table at once (Linetype Manager: loaded / deleted ones) */
+    void setDxfLineTypes(const std::vector<DxfLineType>& lts);
     const std::vector<DxfLineType>& getDxfLineTypes() const {
         return dxfLineTypes;
     }

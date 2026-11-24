@@ -204,6 +204,9 @@ public slots:
     void slotViewStatusBar(bool toggle);
 
     void slotOptionsGeneral();
+    /** Linetype Manager (Options > Linetype..., command LINETYPE, "Other..." of a Line type list) */
+    void slotLineTypeManager();
+    void showLineTypeManager(QWidget* parent);
 
     void slotImportBlock();
 

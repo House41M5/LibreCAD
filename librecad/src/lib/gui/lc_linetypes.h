@@ -1,0 +1,71 @@
+/****************************************************************************
+**
+** This file is part of the LibreCAD project, a 2D CAD program
+**
+** This file may be distributed and/or modified under the terms of the
+** GNU General Public License version 2 as published by the Free Software
+** Foundation and appearing in the file gpl-2.0.txt included in the
+** packaging of this file.
+**
+**********************************************************************/
+
+#ifndef LC_LINETYPES_H
+#define LC_LINETYPES_H
+
+#include <vector>
+
+#include <QHash>
+#include <QIcon>
+#include <QString>
+#include <QStringList>
+
+#include "rs_graphic.h"
+
+class QColor;
+class QSize;
+
+/**
+ * The drawing's linetypes managed as AutoCAD does (Linetype Manager, Load from a .lin file, Delete, Current).
+ * kai fork 2026-11-24, plans-win card libredwg-ltype-text-dwg step 19 (user: "จัดการ Line type มีเหมือน autocad"):
+ * before, a drawing's own linetypes (ZIGZAG, HIDDEN ... read from its file) could not be chosen for a new line, and
+ * none could be added - the Line type lists held LibreCAD's built-in screen patterns only.
+ *
+ * The table is RS_Graphic::getDxfLineTypes(): what is in it is drawn in drawing units x $LTSCALE x the entity's
+ * scale and written to DXF as it is. .lin files: AutoCAD's format ("*NAME,description" then "A,dash,gap,..." with
+ * [SHAPE,file.shx,S=,R=,A=,X=,Y=] and ["TEXT",STYLE,S=,R=,U=,X=,Y=] elements), read the way ezdxf's
+ * tools/complex_ltype.py compiles them (U= taken as R=). LibreCAD ships no .lin: the files found are the drawing's
+ * folder, LibreCAD's "linetypes" folders and installed Autodesk products (DWG TrueView: dwgviewr.lin,
+ * dwgviewriso.lin), plus LibreCAD's own set (RS_FilterDXFRW::builtInLineTypes).
+ * Gotchas: a shape element needs its .shx to be found (as in AutoCAD, the linetype is refused without it); text
+ * elements load and save but are drawn as gaps (only shapes are drawn - RS_GraphicView::drawComplexLineType).
+ */
+namespace LC_LineTypes {
+
+/** one linetype of a .lin file; problem not empty: it cannot be loaded (why) */
+struct LinEntry {
+    RS_Graphic::DxfLineType lineType;
+    QString problem;
+};
+
+/**
+ * Linetypes of .lin file text. linDir: the file's folder (shape files are looked for there first);
+ * drawingFile: the open drawing (its folder next); graphic: text styles of its linetypes are reused by name.
+ */
+std::vector<LinEntry> parseLin(const QString& text, const QString& linDir, const QString& drawingFile,
+                               const RS_Graphic* graphic);
+/** the same from a file; empty (and *error set) if it cannot be read */
+std::vector<LinEntry> readLin(const QString& path, const QString& drawingFile, const RS_Graphic* graphic,
+                              QString* error = nullptr);
+
+/** .lin files on this machine, the drawing's folder first */
+QStringList findLinFiles(const QString& drawingFile);
+
+/** upper-case linetype name -> layers and entities (blocks included) saved with it; ByLayer/ByBlock not counted */
+QHash<QString, int> usage(RS_Graphic* graphic);
+
+/** the linetype drawn as a short sample (dashes, dots, shapes, text) for lists; cached */
+QIcon icon(const RS_Graphic::DxfLineType& lt, const QString& drawingFile, const QSize& size, const QColor& color);
+
+} // namespace LC_LineTypes
+
+#endif

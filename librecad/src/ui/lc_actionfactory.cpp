@@ -1228,6 +1228,16 @@ void LC_ActionFactory::fillActionContainer(QMap<QString, QAction*>& a_map, LC_Ac
     a_map["OptionsDrawing"] = action;
     connect( main_window, &QC_ApplicationWindow::windowsChanged, action, &QAction::setEnabled);
 
+    // kai fork: AutoCAD's Format > Linetype... (command LINETYPE)
+    action = new QAction(tr("&Linetype..."), agm->options);
+    action->setIcon(QIcon(":ui/linetype04.png"));
+    action->setToolTip(tr("Linetype Manager: load linetypes from a .lin file, delete, set current, scale"));
+    connect(action, SIGNAL(triggered()),
+    main_window, SLOT(slotLineTypeManager()));
+    action->setObjectName("LineTypeManager");
+    a_map["LineTypeManager"] = action;
+    connect( main_window, &QC_ApplicationWindow::windowsChanged, action, &QAction::setEnabled);
+
     action = new QAction(tr("Widget Options"), agm->options);
     action->setObjectName("WidgetOptions");
     a_map["WidgetOptions"] = action;

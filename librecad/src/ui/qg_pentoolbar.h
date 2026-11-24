@@ -60,6 +60,12 @@ public:
     void setColor(RS_Color color);
     void setWidth(RS2::LineWidth width);
     void setLineType(RS2::LineType lineType);
+    /** a linetype of the drawing (ZIGZAG) by name; empty: LibreCAD's own type */
+    void setLineType(RS2::LineType lineType, const QString& name);
+    /** linetype scale new objects get (AutoCAD CELTSCALE) */
+    void setLineTypeScale(double scale);
+    /** the linetype list from the active drawing again (switched drawing, Linetype Manager) */
+    void refreshLineTypes();
     void emitPenChanged();
 
 public slots:
