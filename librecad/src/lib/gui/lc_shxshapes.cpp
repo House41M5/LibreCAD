@@ -28,8 +28,11 @@ namespace {
 const double VX[16] = {1., 1., 1., .5, 0., -.5, -1., -1., -1., -1., -1., -.5, 0., .5, 1., 1.};
 const double VY[16] = {0., .5, 1., 1., 1., 1., 1., .5, 0., -.5, -1., -1., -1., -1., -1., -.5};
 
-/** codes of one shape from its record, arguments decoded as ezdxf parse_shape_codes; false: record ends early */
-bool decode(const std::vector<unsigned char>& d, size_t p, size_t end, std::vector<int>& out)
+/**
+ * codes of one shape from its record, arguments decoded as ezdxf parse_shape_codes; false: record ends early.
+ * wide: unifont - the sub-shape number after code 7 is 2 bytes, high byte first
+ */
+bool decode(const std::vector<unsigned char>& d, size_t p, size_t end, std::vector<int>& out, bool wide = false)
 {
     auto u8 = [&](int& v) {
         if (p >= end)
@@ -61,10 +64,14 @@ bool decode(const std::vector<unsigned char>& d, size_t p, size_t end, std::vect
             return true;
         case 3:
         case 4:
-        case 7:
             if (!u8(a))
                 return false;
             out.push_back(a);
+            break;
+        case 7:
+            if (!u8(a) || (wide && !u8(b)))
+                return false;
+            out.push_back(wide ? (a << 8) | b : a);
             break;
         case 8:
             if (!i8(a) || !i8(b))
@@ -290,9 +297,8 @@ struct Renderer {
                     i += 3;
                 }
                 break;
-            case 14:
-                if (run_it)
-                    skip = true;
+            case 14:    // a 14 that is itself skipped still skips the next one, as ezdxf: romand.shx and
+                skip = true;    // scripts.shx begin accented letters with 14,14,3,2 ... 14,4,2 (vertical only)
                 break;
             default:
                 if (code > 15 && run_it)
@@ -305,48 +311,112 @@ struct Renderer {
 
 } // namespace
 
-bool LC_Shx::parse(const std::vector<unsigned char>& d, Codes& codes, Names* names)
+bool LC_Shx::parse(const std::vector<unsigned char>& d, Codes& codes, Names* names, FontInfo* font)
 {
-    static const char signature[] = "AutoCAD-86 shapes 1.";
-    const size_t start = 0x17;      // after "AutoCAD-86 shapes 1.0\r\n": 0x1A, first, last, count, index
-    if (d.size() < start + 7 || std::memcmp(d.data(), signature, sizeof(signature) - 1) != 0 || d[start] != 0x1A)
-        return false;
+    static const char shapes[] = "AutoCAD-86 shapes 1.", unifont[] = "AutoCAD-86 unifont 1.0";
     auto u16 = [&](size_t at) { return int(d[at]) | (int(d[at + 1]) << 8); };
-    const int count = u16(start + 5);
-    size_t p = start + 7;
-    if (p + size_t(count) * 4 > d.size())
-        return false;
-    std::vector<std::pair<int, int>> index;
-    for (int k = 0; k < count; ++k, p += 4)
-        index.emplace_back(u16(p), u16(p + 2));
-    for (const auto& [number, length]: index) {
-        const size_t end = p + length;
-        if (end > d.size())
-            return false;
+    FontInfo info;
+    // one record: name, 0, codes - shape 0 of a font is its header: name, 0, above, below, modes, 0
+    auto record = [&](int number, size_t p, size_t end, bool wide) {
         size_t q = p;
         while (q < end && d[q])     // the shape's name
             ++q;
-        std::vector<int> c;
-        if (q < end && decode(d, q + 1, end, c) && number != 0) {   // 0: a font's header, no shape
-            codes[number] = std::move(c);
-            if (names != nullptr && q > p) {
-                std::string name(reinterpret_cast<const char*>(d.data() + p), q - p);
-                std::transform(name.begin(), name.end(), name.begin(),
-                               [](unsigned char ch) { return char(ch >= 'a' && ch <= 'z' ? ch - 32 : ch); });
-                names->emplace(name, number);   // the first of a name, as AutoCAD takes it
+        if (q >= end)
+            return;
+        if (number == 0) {
+            if (q + 2 < end) {
+                info.above = d[q + 1];
+                info.below = d[q + 2];
             }
+            return;
         }
-        p = end;
+        std::vector<int> c;
+        if (!decode(d, q + 1, end, c, wide))
+            return;
+        codes[number] = std::move(c);
+        if (names != nullptr && q > p) {
+            std::string name(reinterpret_cast<const char*>(d.data() + p), q - p);
+            std::transform(name.begin(), name.end(), name.begin(),
+                           [](unsigned char ch) { return char(ch >= 'a' && ch <= 'z' ? ch - 32 : ch); });
+            names->emplace(name, number);   // the first of a name, as AutoCAD takes it
+        }
+    };
+
+    if (d.size() > 0x1F && std::memcmp(d.data(), unifont, sizeof(unifont) - 1) == 0 && d[0x18] == 0x1A) {
+        // after "AutoCAD-86 unifont 1.0\r\n": 0x1A, u32 count, u16 header size, header (as shape 0), then records
+        // of u16 number, u16 size, name, 0, codes
+        const size_t header = 0x1F, headerEnd = header + u16(0x1D);
+        if (headerEnd > d.size())
+            return false;
+        size_t q = header;
+        while (q < headerEnd && d[q])
+            ++q;
+        if (q + 2 < headerEnd) {
+            info.above = d[q + 1];
+            info.below = d[q + 2];
+        }
+        info.unicode = true;
+        for (size_t p = headerEnd; p + 4 <= d.size();) {
+            const int number = u16(p), length = u16(p + 2);
+            const size_t end = p + 4 + length;
+            if (end > d.size())
+                return false;
+            record(number, p + 4, end, true);
+            p = end;
+        }
+    } else {
+        const size_t start = 0x17;  // after "AutoCAD-86 shapes 1.0\r\n": 0x1A, first, last, count, index
+        if (d.size() < start + 7 || std::memcmp(d.data(), shapes, sizeof(shapes) - 1) != 0 || d[start] != 0x1A)
+            return false;
+        const int count = u16(start + 5);
+        size_t p = start + 7;
+        if (p + size_t(count) * 4 > d.size())
+            return false;
+        std::vector<std::pair<int, int>> index;
+        for (int k = 0; k < count; ++k, p += 4)
+            index.emplace_back(u16(p), u16(p + 2));
+        for (const auto& [number, length]: index) {
+            const size_t end = p + length;
+            if (end > d.size())
+                return false;
+            record(number, p, end, false);
+            p = end;
+        }
     }
+    if (font != nullptr)
+        *font = info;
     return !codes.empty();
 }
 
-LC_Shx::Shape LC_Shx::render(const Codes& codes, int number)
+LC_Shx::Shape LC_Shx::render(const Codes& codes, int number, Point* end)
 {
     Renderer r(codes);
     r.draw(number, 0);
     r.flush();
+    if (end != nullptr)
+        *end = r.at;
     return std::move(r.out);
+}
+
+LC_Shx::Shape LC_Shx::renderText(const Codes& codes, const std::vector<int>& numbers, double* width)
+{
+    Shape out;
+    double x = 0.;
+    for (int number: numbers) {
+        if (codes.find(number) == codes.end())
+            continue;
+        Point end;
+        Shape letter = render(codes, number, &end);
+        for (Stroke& stroke: letter) {
+            for (Point& p: stroke)
+                p.x += x;
+            out.push_back(std::move(stroke));
+        }
+        x += end.x;     // the pen goes back to the baseline (ezdxf: arcs of some letters end a little off it)
+    }
+    if (width != nullptr)
+        *width = x;
+    return out;
 }
 
 #ifndef LC_SHX_NO_QT
@@ -365,7 +435,9 @@ struct Loaded {
     bool ok = false;
     LC_Shx::Codes codes;
     LC_Shx::Names names;
+    LC_Shx::FontInfo font;
     std::map<int, LC_Shx::Shape> shapes;
+    std::map<QString, std::pair<LC_Shx::Shape, double>> texts;     // text -> strokes (1 high), width
 };
 
 /** the shapes file `fontFile` as find() looks it up, read once (a miss too); nullptr: no font named */
@@ -411,7 +483,7 @@ Loaded* load(const QString& fontFile, const QString& drawingFile)
                 continue;
             const QByteArray bytes = f.read(16 << 20);
             const std::vector<unsigned char> data(bytes.begin(), bytes.end());
-            if (parse(data, loaded.codes, &loaded.names)) {
+            if (parse(data, loaded.codes, &loaded.names, &loaded.font)) {
                 loaded.ok = true;
                 RS_DEBUG->print("LC_Shx::find: %s from %s", qPrintable(name), qPrintable(f.fileName()));
                 break;
@@ -447,6 +519,36 @@ int LC_Shx::shapeNumber(const QString& fontFile, const QString& drawingFile, con
         return 0;
     auto it = loaded->names.find(name.trimmed().toUpper().toStdString());
     return it == loaded->names.end() ? 0 : it->second;
+}
+
+const LC_Shx::Shape* LC_Shx::text(const QString& fontFile, const QString& drawingFile, const QString& text,
+                                  double* width)
+{
+    Loaded* loaded = load(fontFile, drawingFile);
+    if (loaded == nullptr || !loaded->ok || loaded->font.above <= 0)
+        return nullptr;
+    auto it = loaded->texts.find(text);
+    if (it == loaded->texts.end()) {
+        std::vector<int> numbers;
+        for (const uint c: text.toUcs4()) {
+            if (loaded->font.unicode)
+                numbers.push_back(int(c));
+            else if (c < 256)       // a shapes 1.x font: its letters are numbered by byte (ASCII, Latin-1)
+                numbers.push_back(int(c));
+        }
+        double w = 0.;
+        Shape strokes = renderText(loaded->codes, numbers, &w);
+        const double k = 1. / loaded->font.above;
+        for (Stroke& stroke: strokes)
+            for (Point& p: stroke) {
+                p.x *= k;
+                p.y *= k;
+            }
+        it = loaded->texts.emplace(text, std::make_pair(std::move(strokes), w * k)).first;
+    }
+    if (width != nullptr)
+        *width = it->second.second;
+    return &it->second.first;
 }
 
 #endif // LC_SHX_NO_QT

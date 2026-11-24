@@ -30,7 +30,12 @@ class QString;
  * gap, as before.
  * Codes are read and drawn as ezdxf.fonts.shapefile does (the reference this was checked against), except arcs:
  * an arc here always starts at the pen and ends where its own direction takes it (AutoCAD's shape reference).
- * Gotchas: unifont / bigfont files (text fonts) are not shapes files - only "shapes 1.x" is read.
+ * Text fonts too (2026-11-24, user "เดินต่อ กับ linetype": the "GAS" of GAS_LINE was a gap): "shapes 1.x" fonts
+ * (shape 0 = the font's header) and "unifont 1.0" (txt.shx, simplex.shx ... of DWG TrueView), letter = shape of
+ * its character code, see text().
+ * Gotchas: the sub-shape number after code 7 in a unifont file is 2 bytes, high byte first (all 28 unifont files
+ * of TrueView 2027 that use it name a shape they have only so; ezdxf 1.4 reads it low byte first). Bigfont files
+ * (Asian fonts) are not read.
  */
 namespace LC_Shx {
 
@@ -47,11 +52,27 @@ using Codes = std::map<int, std::vector<int>>;
 /** shape name (upper case, as a .lin file names it: ZIG) -> its number */
 using Names = std::map<std::string, int>;
 
-/** bytes of an "AutoCAD-86 shapes 1.0/1.1" file -> codes of each shape (and their names); false: not such a file */
-bool parse(const std::vector<unsigned char>& data, Codes& codes, Names* names = nullptr);
+/** a text font's header: letters stand `above` units over the baseline (0: a shapes file, no font) */
+struct FontInfo {
+    int above = 0;
+    int below = 0;
+    bool unicode = false;   // unifont: shape number = Unicode code point; else the character's byte
+};
 
-/** strokes of shape `number` (sub-shapes followed); empty if there is no such shape */
-Shape render(const Codes& codes, int number);
+/**
+ * bytes of an "AutoCAD-86 shapes 1.0/1.1" or "unifont 1.0" file -> codes of each shape (and their names, and the
+ * font header); false: not such a file
+ */
+bool parse(const std::vector<unsigned char>& data, Codes& codes, Names* names = nullptr, FontInfo* font = nullptr);
+
+/** strokes of shape `number` (sub-shapes followed); empty if there is no such shape. end: where the pen stops */
+Shape render(const Codes& codes, int number, Point* end = nullptr);
+
+/**
+ * strokes of the letters `numbers` (shape numbers) side by side from (0, 0), in font units: each letter starts where
+ * the last one left the pen, put back on the baseline (as ezdxf render_text). width: where the pen ends
+ */
+Shape renderText(const Codes& codes, const std::vector<int>& numbers, double* width = nullptr);
 
 /**
  * Strokes of shape `number` of the shape file `fontFile` (e.g. "ltypeshp.shx" from the STYLE table), looked up as
@@ -65,6 +86,14 @@ const Shape* find(const QString& fontFile, const QString& drawingFile, int numbe
  * kai fork 2026-11-24 (user: "จัดการ Line type มีเหมือน autocad" - Load from a .lin file).
  */
 int shapeNumber(const QString& fontFile, const QString& drawingFile, const QString& name);
+
+/**
+ * Strokes of `text` in the text font `fontFile` (.shx; no suffix: .shx), looked up as find() does and cached: the
+ * baseline from (0, 0) along +x, capital letters 1 high (the font's "above"). Characters the font has no letter for
+ * are left out. nullptr: no such file, or a shapes file (no font header). width: the advance of the whole text.
+ * kai fork 2026-11-24 (user: "เดินต่อ กับ linetype" - text in linetypes, GAS_LINE).
+ */
+const Shape* text(const QString& fontFile, const QString& drawingFile, const QString& text, double* width = nullptr);
 
 } // namespace LC_Shx
 

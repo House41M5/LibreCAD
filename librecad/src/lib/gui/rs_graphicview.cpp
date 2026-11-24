@@ -35,6 +35,7 @@
 #include <QtAlgorithms>
 #include "rs_graphicview.h"
 
+#include "lc_linetypes.h"
 #include "lc_shxshapes.h"
 #include "rs_arc.h"
 #include "rs_circle.h"
@@ -1148,7 +1149,7 @@ void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& p
                 const bool drawnHere = type == RS2::EntityLine || type == RS2::EntityArc
                                        || type == RS2::EntityCircle || type == RS2::EntityPolyline;
                 for (const RS_Graphic::DxfLineTypeElement& el: lt->elements) {
-                    if (drawnHere && (el.flags & 4)) {
+                    if (drawnHere && (el.flags & 6)) {      // a shape or a text (GAS_LINE)
                         penShapeLineType = lt->name;
                         penShapeScale = ltscale * pen.getLineTypeScale();
                         pen.setLineType(RS2::NoPen);    // selected / highlighted below: their own pen, over it
@@ -1428,9 +1429,16 @@ bool clipToBox(const RS_Vector& a, const RS_Vector& b, const RS_Vector& lo, cons
  * (where .lin writes [ZIG,ltypeshp.shx,...]), moved x along the line and y to its left, turned by its rotation (from
  * the direction of the line, or from the x axis with flag 1), sized by its scale; all x $LTSCALE x the linetype scale
  * of the entity, as the dashes of other linetypes (setPenForEntity).
+ * Text elements (GAS_LINE "GAS") the same way from their baseline-left point (2026-11-24, user "เดินต่อ กับ
+ * linetype"; strokes: LC_LineTypes::elementStrokes - the style's .shx font, else a LibreCAD font).
+ * The whole patterns run from the middle of their first dash (AutoCAD "A" alignment): a piece starts and ends with
+ * the solid rest + half that dash - measured with GAS_LINE (dash 12.7) on TrueView 2027: a line of 80 ends in dashes
+ * of 10.1 and 10.2 (rtsuite\ltshapes\mktexttest.py); ZIGZAG's first dash (.0001) did not show it. A circle instead
+ * holds round(circumference / pattern) patterns, at least 2, stretched to fit it from angle 0 (ltcircle.py: the texts
+ * of radius 12 at 91.5, 211.5, 331.5 degrees); one shorter than a pattern is solid.
  * Gotchas: a polyline restarts the pattern at each vertex (AutoCAD PLINEGEN off - the flag is not read); DXF 50 of a
  * LTYPE element is degrees (dwg2dxf and ezdxf both write 180.0 for r=180); scale 0 (ezdxf writes it for a .lin shape
- * with no s=) is 1; text elements stay gaps; a shape file not found leaves its shapes as gaps.
+ * with no s=) is 1; a shape file not found leaves its shapes as gaps; text is not turned upright (U= is read as R=).
  */
 void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, const QString& lineType, double scale)
 {
@@ -1457,20 +1465,25 @@ void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, cons
             if (lt->pattern[i] >= 0.)
                 runs.push_back({period, period + length});
             period += length;
-            if (i >= lt->elements.size() || !(lt->elements[i].flags & 4))
+            if (i >= lt->elements.size() || !(lt->elements[i].flags & 6))
                 continue;
             const RS_Graphic::DxfLineTypeElement& el = lt->elements[i];
-            const LC_Shx::Shape* shape = LC_Shx::find(el.styleFont, graphic->getFilename(), el.shape);
-            if (shape == nullptr || shape->empty())
+            // its strokes, sized: shape x S=, text S= high (LC_LineTypes::elementStrokes)
+            const LC_Shx::Shape* shape = LC_LineTypes::elementStrokes(el, graphic->getFilename());
+            if (shape == nullptr)
                 continue;
             double size = 0.;
             for (const LC_Shx::Stroke& stroke: *shape)
                 for (const LC_Shx::Point& p: stroke)
                     size = std::max(size, std::hypot(p.x, p.y));
-            reach = std::max(reach, (std::hypot(el.x, el.y) + size * std::abs(el.scale != 0. ? el.scale : 1.)) * scale);
+            reach = std::max(reach, (std::hypot(el.x, el.y) + size) * scale);
             places.push_back({period, &el, shape});
         }
     }
+
+    // half the first dash of the pattern ("A" alignment: a pattern starts with a dash), drawing units
+    const double halfDash = lt != nullptr && !lt->pattern.empty() && lt->pattern[0] > 0. && period > 0.
+                            ? lt->pattern[0] * scale / 2. : 0.;
 
     std::vector<const RS_Entity*> pieces;
     if (e->rtti() == RS2::EntityPolyline) {
@@ -1511,6 +1524,8 @@ void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, cons
             previous = gui;
         }
     };
+    // (a circle's patterns are stretched to fit it, not the x offset of a shape / text: the texts on TrueView's circles
+    // lie .77 degree on average from that, 1.29 with the offset stretched too)
     auto drawShape = [&](const RS_Entity* piece, double along, const Place& place) {
         RS_Vector at;
         double angle = 0.;
@@ -1519,8 +1534,7 @@ void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, cons
         const RS_Graphic::DxfLineTypeElement& el = *place.element;
         const RS_Vector origin = at + RS_Vector(el.x, el.y).rotate(angle) * scale;
         const double turn = RS_Math::deg2rad(el.rotation) + ((el.flags & 1) ? 0. : angle);
-        const double size = (el.scale != 0. ? el.scale : 1.) * scale;
-        const double c = std::cos(turn) * size, s = std::sin(turn) * size;
+        const double c = std::cos(turn) * scale, s = std::sin(turn) * scale;    // strokes come sized
         for (const LC_Shx::Stroke& stroke: *place.shape) {
             RS_Vector previous;
             for (size_t j = 0; j < stroke.size(); ++j) {
@@ -1559,34 +1573,48 @@ void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, cons
             if (!visible)
                 continue;
         }
-        const double whole = period > RS_TOLERANCE ? std::floor(length / period + 1e-9) : 0.;
-        const double first = std::max(0., std::floor((from - reach) / std::max(period, RS_TOLERANCE)) - 1.);
-        const double last = std::min(whole - 1., std::ceil((to + reach) / std::max(period, RS_TOLERANCE)) + 1.);
+        // a circle (TrueView 2027, mktexttest.py circles: radius 15 13.5 12 9 5 3.5 -> 4 4 3 2 2 texts, solid): round(C /
+        // pattern) patterns, at least 2, stretched to fit it from angle 0 - no rest, no half dash
+        const bool closed = piece->rtti() == RS2::EntityCircle;
+        double whole = period > RS_TOLERANCE ? std::floor(length / period + 1e-9) : 0.;
+        if (closed && whole >= 1.)
+            whole = std::max(2., std::round(length / period));
+        const double step = closed && whole >= 1. ? length / whole : std::max(period, RS_TOLERANCE);    // one pattern
+        const double stretch = step / std::max(period, RS_TOLERANCE);
+        const double first = std::max(0., std::floor((from - reach) / step) - 1.);
+        const double last = std::min(whole - 1., std::ceil((to + reach) / step) + 1.);
         if (whole < 1. || last - first > 200000.) {
             drawAlong(piece, 0., length);      // shorter than one pattern (or a pattern far too fine): solid
             continue;
         }
-        const double lead = (length - whole * period) / 2.;
-        if (lead > 0.) {
-            drawAlong(piece, 0., lead);
-            drawAlong(piece, length - lead, length);
+        // a line, an arc: the rest, half at each end, and the patterns from the middle of their first dash (AutoCAD
+        // "A" alignment): the piece starts with lead + half that dash and ends with the other half + lead
+        const double lead = closed ? 0. : (length - whole * period) / 2.;
+        const double shift = closed ? 0. : halfDash;
+        const double start = lead - shift;
+        if (lead + shift > 0.) {
+            drawAlong(piece, 0., lead + shift);
+            drawAlong(piece, length - lead - shift, length);
         }
         for (double r = first; r <= last; r += 1.) {
-            const double base = lead + r * period;
+            const double base = start + r * step;
             for (const Run& run: runs) {
                 if (run.to > run.from) {
-                    drawAlong(piece, base + run.from, base + run.to);
+                    const double a = std::max(0., base + run.from * stretch);
+                    const double b = std::min(length, base + run.to * stretch);
+                    if (b > a)
+                        drawAlong(piece, a, b);
                 } else {    // a dot
                     RS_Vector p;
                     double angle = 0.;
-                    if (pointAlong(piece, base + run.from, p, angle)) {
+                    if (pointAlong(piece, base + run.from * stretch, p, angle)) {
                         const RS_Vector gui = toGui(p);
                         painter->drawLine(gui, gui + RS_Vector(1., 0.));
                     }
                 }
             }
             for (const Place& place: places)
-                drawShape(piece, base + place.at, place);
+                drawShape(piece, base + place.at * stretch, place);
         }
     }
     painter->setPen(pen);

@@ -28,13 +28,17 @@
 
 #include "lc_linetypes.h"
 #include "lc_shxshapes.h"
+#include "rs_arc.h"
 #include "rs_block.h"
 #include "rs_blocklist.h"
 #include "rs_entity.h"
 #include "rs_entitycontainer.h"
 #include "rs_filterdxfrw.h"
+#include "rs_font.h"
+#include "rs_fontlist.h"
 #include "rs_layer.h"
 #include "rs_layerlist.h"
+#include "rs_line.h"
 #include "rs_system.h"
 
 #ifndef M_PI
@@ -332,6 +336,124 @@ QHash<QString, int> LC_LineTypes::usage(RS_Graphic* graphic)
     return used;
 }
 
+namespace {
+
+/** strokes of the lines and arcs of a LibreCAD letter (polylines, letters it includes), font units */
+void letterStrokes(const RS_EntityContainer* container, LC_Shx::Shape& out)
+{
+    for (const RS_Entity* e: *container) {
+        if (e == nullptr || e->isUndone())
+            continue;
+        if (e->rtti() == RS2::EntityLine) {
+            const auto* line = static_cast<const RS_Line*>(e);
+            out.push_back({{line->getStartpoint().x, line->getStartpoint().y},
+                           {line->getEndpoint().x, line->getEndpoint().y}});
+        } else if (e->rtti() == RS2::EntityArc) {
+            const auto* arc = static_cast<const RS_Arc*>(e);
+            const double sweep = arc->getAngleLength() * (arc->isReversed() ? -1. : 1.);
+            const int n = std::max(2, int(std::ceil(std::fabs(sweep) / (M_PI / 16.))));
+            LC_Shx::Stroke stroke;
+            for (int i = 0; i <= n; ++i) {
+                const RS_Vector p = arc->getCenter()
+                                    + RS_Vector::polar(arc->getRadius(), arc->getAngle1() + sweep * i / n);
+                stroke.push_back({p.x, p.y});
+            }
+            out.push_back(std::move(stroke));
+        } else if (e->isContainer()) {      // a polyline's segments, a letter included in this one
+            letterStrokes(static_cast<const RS_EntityContainer*>(e), out);
+        }
+    }
+}
+
+/** text in LibreCAD's font `name` ("standard" if there is none), laid out as RS_Text does, capitals 1 high */
+LC_Shx::Shape lffText(const QString& name, const QString& text)
+{
+    LC_Shx::Shape out;
+    RS_Font* font = RS_FONTLIST->requestFont(name.isEmpty() ? QString("standard") : name);
+    if (font == nullptr)
+        return out;
+    const double k = 1. / 9.;       // LibreCAD letters: capitals 9 high
+    double x = 0.;
+    for (const QChar ch: text) {
+        if (ch.unicode() == 0x20) {
+            x += font->getWordSpacing();
+            continue;
+        }
+        RS_Block* letter = font->findLetter(QString(ch));
+        if (letter == nullptr)
+            letter = font->findLetter(QString(QChar(0xfffd)));
+        if (letter == nullptr)
+            continue;
+        LC_Shx::Shape strokes;
+        letterStrokes(letter, strokes);
+        double right = -1.;
+        for (LC_Shx::Stroke& stroke: strokes) {
+            for (LC_Shx::Point& p: stroke) {
+                right = std::max(right, p.x);
+                p.x += x;
+            }
+            out.push_back(std::move(stroke));
+        }
+        if (right >= 0.)        // RS_Text: a letter with nothing right of its origin takes no room
+            x += right + font->getLetterSpacing();
+    }
+    for (LC_Shx::Stroke& stroke: out)
+        for (LC_Shx::Point& p: stroke) {
+            p.x *= k;
+            p.y *= k;
+        }
+    return out;
+}
+
+} // namespace
+
+const LC_Shx::Shape* LC_LineTypes::elementStrokes(const RS_Graphic::DxfLineTypeElement& el, const QString& drawingFile)
+{
+    static std::map<QString, LC_Shx::Shape> cache;     // node-stable: the pointers handed out stay good
+    const bool shape = el.flags & 4, text = !shape && (el.flags & 2) && !el.text.trimmed().isEmpty();
+    if (!shape && !text)
+        return nullptr;
+    const double s = el.scale != 0. ? el.scale : 1.;   // ezdxf writes 0 for a .lin element with no S=
+    const QString drawingDir = drawingFile.isEmpty() ? QString() : QFileInfo(drawingFile).absolutePath();
+    QString key = QString("%1|%2|%3|%4|").arg(int(shape)).arg(el.styleFont, drawingDir).arg(s, 0, 'g', 15);
+    if (shape)
+        key += QString::number(el.shape);
+    else
+        key += QString("%1|%2|%3|").arg(el.styleHeight, 0, 'g', 15).arg(el.styleWidth, 0, 'g', 15)
+                   .arg(el.styleOblique, 0, 'g', 15) + el.text;
+    auto it = cache.find(key);
+    if (it != cache.end())
+        return it->second.empty() ? nullptr : &it->second;
+
+    LC_Shx::Shape out;
+    if (shape) {
+        if (const LC_Shx::Shape* found = LC_Shx::find(el.styleFont, drawingFile, el.shape)) {
+            out = *found;
+            for (LC_Shx::Stroke& stroke: out)
+                for (LC_Shx::Point& p: stroke) {
+                    p.x *= s;
+                    p.y *= s;
+                }
+        }
+    } else {
+        const QString font = el.styleFont.trimmed();
+        const QString suffix = QFileInfo(font).suffix().toLower();
+        const LC_Shx::Shape* shx = !font.isEmpty() && (suffix.isEmpty() || suffix == "shx")
+                                   ? LC_Shx::text(font, drawingFile, el.text) : nullptr;
+        out = shx != nullptr ? *shx : lffText(QFileInfo(font).completeBaseName(), el.text);
+        const double height = el.styleHeight > 0. ? el.styleHeight * s : s;
+        const double width = el.styleWidth > 0. ? el.styleWidth : 1.;
+        const double shear = std::tan(el.styleOblique * M_PI / 180.);
+        for (LC_Shx::Stroke& stroke: out)
+            for (LC_Shx::Point& p: stroke) {
+                p.x = height * (p.x * width + p.y * shear);
+                p.y *= height;
+            }
+    }
+    it = cache.emplace(key, std::move(out)).first;
+    return it->second.empty() ? nullptr : &it->second;
+}
+
 QIcon LC_LineTypes::icon(const RS_Graphic::DxfLineType& lt, const QString& drawingFile, const QSize& size,
                          const QColor& color)
 {
@@ -342,7 +464,8 @@ QIcon LC_LineTypes::icon(const RS_Graphic::DxfLineType& lt, const QString& drawi
         key += ',' + QString::number(v, 'g', 12);
     for (const RS_Graphic::DxfLineTypeElement& el: lt.elements)
         key += QString("|%1 %2 %3 %4 %5 %6 ").arg(el.flags).arg(el.shape).arg(el.scale).arg(el.rotation)
-                       .arg(el.x).arg(el.y) + el.text + ' ' + el.styleFont;
+                       .arg(el.x).arg(el.y) + el.text + ' ' + el.styleFont
+               + QString(" %1 %2 %3").arg(el.styleHeight).arg(el.styleWidth).arg(el.styleOblique);
     auto it = cache.constFind(key);
     if (it != cache.constEnd())
         return it.value();
@@ -369,18 +492,12 @@ QIcon LC_LineTypes::icon(const RS_Graphic::DxfLineType& lt, const QString& drawi
         double k = w / ((lt.elements.empty() ? 2.5 : 1.6) * total);
         double reach = 0.;      // drawing units above / below the line
         for (const RS_Graphic::DxfLineTypeElement& el: lt.elements) {
-            const double s = el.scale != 0. ? el.scale : 1.;
             const double turn = el.rotation * M_PI / 180.;
-            if (el.flags & 4) {
-                if (const LC_Shx::Shape* shape = LC_Shx::find(el.styleFont, drawingFile, el.shape)) {
-                    for (const LC_Shx::Stroke& stroke: *shape) {
-                        for (const LC_Shx::Point& pt: stroke)
-                            reach = std::max(reach, std::fabs(el.y + s * (pt.x * std::sin(turn)
-                                                                          + pt.y * std::cos(turn))));
-                    }
+            if (const LC_Shx::Shape* strokes = elementStrokes(el, drawingFile)) {
+                for (const LC_Shx::Stroke& stroke: *strokes) {
+                    for (const LC_Shx::Point& pt: stroke)
+                        reach = std::max(reach, std::fabs(el.y + pt.x * std::sin(turn) + pt.y * std::cos(turn)));
                 }
-            } else if ((el.flags & 2) && !el.text.isEmpty()) {
-                reach = std::max(reach, std::fabs(el.y) + s);
             }
         }
         if (reach > 0.)
@@ -399,33 +516,21 @@ QIcon LC_LineTypes::icon(const RS_Graphic::DxfLineType& lt, const QString& drawi
                     continue;
                 const RS_Graphic::DxfLineTypeElement& el = lt.elements[i];
                 const double turn = el.rotation * M_PI / 180.;     // the sample runs along +x
-                const double unit = (el.scale != 0. ? el.scale : 1.) * k;
                 const QPointF at(x + el.x * k, yc - el.y * k);
-                if (el.flags & 4) {
-                    const LC_Shx::Shape* shape = LC_Shx::find(el.styleFont, drawingFile, el.shape);
-                    if (shape == nullptr)
-                        continue;
-                    for (const LC_Shx::Stroke& stroke: *shape) {
-                        QPolygonF poly;
-                        for (const LC_Shx::Point& pt: stroke) {
-                            const double px = pt.x * unit, py = pt.y * unit;
-                            poly << QPointF(at.x() + px * std::cos(turn) - py * std::sin(turn),
-                                            at.y() - (px * std::sin(turn) + py * std::cos(turn)));
-                        }
-                        if (poly.size() == 1)
-                            p.drawEllipse(poly.first(), .6, .6);
-                        else
-                            p.drawPolyline(poly);
+                const LC_Shx::Shape* strokes = elementStrokes(el, drawingFile);
+                if (strokes == nullptr)
+                    continue;
+                for (const LC_Shx::Stroke& stroke: *strokes) {
+                    QPolygonF poly;
+                    for (const LC_Shx::Point& pt: stroke) {
+                        const double px = pt.x * k, py = pt.y * k;
+                        poly << QPointF(at.x() + px * std::cos(turn) - py * std::sin(turn),
+                                        at.y() - (px * std::sin(turn) + py * std::cos(turn)));
                     }
-                } else if (!el.text.isEmpty()) {
-                    p.save();
-                    QFont font = p.font();
-                    font.setPixelSize(std::max(4, int(std::lround(unit / .7))));   // cap height ~ .7 em
-                    p.setFont(font);
-                    p.translate(at);
-                    p.rotate(-el.rotation);
-                    p.drawText(QPointF(0., 0.), el.text);
-                    p.restore();
+                    if (poly.size() == 1 || poly.boundingRect().width() + poly.boundingRect().height() < .2)
+                        p.drawEllipse(poly.first(), .6, .6);
+                    else
+                        p.drawPolyline(poly);
                 }
             }
         }
