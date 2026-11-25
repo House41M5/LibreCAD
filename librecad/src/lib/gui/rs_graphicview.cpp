@@ -25,6 +25,7 @@
 **
 **********************************************************************/
 
+#include<algorithm>
 #include<climits>
 #include<cmath>
 
@@ -39,7 +40,10 @@
 #include "lc_shxshapes.h"
 #include "rs_arc.h"
 #include "rs_circle.h"
+#include "rs_ellipse.h"
 #include "rs_polyline.h"
+#include "rs_spline.h"
+#include "lc_splinepoints.h"
 
 #include "rs_color.h"
 #include "rs_debug.h"
@@ -1174,11 +1178,14 @@ void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& p
                 // shapes or text in it (ZIGZAG, GAS_LINE) and plain dashes (HIDDEN, CENTER ...: 158,310 entities in the 36
                 // drawings of the kit, 2026-11-24 step 23): drawEntity draws it all as AutoCAD lays it out
                 // (drawComplexLineType), the entity draws nothing - not when the pattern is under 3 pixels and drawn
-                // solid; ellipses, splines ...: dashes as before; plain dashes in a dimension also as before (texts
-                // and hatches never get here: solid, step 24 - a dimension line follows DIMLTYPE in AutoCAD)
+                // solid; ellipses and splines too since step 25 (2026-11-25: 84 ellipses + 56 splines in the kit);
+                // plain dashes in a dimension as before (texts and hatches never get here: solid, step 24 - a
+                // dimension line follows DIMLTYPE in AutoCAD)
                 const RS2::EntityType type = e->rtti();
                 const bool drawnHere = type == RS2::EntityLine || type == RS2::EntityArc
-                                       || type == RS2::EntityCircle || type == RS2::EntityPolyline;
+                                       || type == RS2::EntityCircle || type == RS2::EntityPolyline
+                                       || type == RS2::EntityEllipse || type == RS2::EntitySpline
+                                       || type == RS2::EntitySplinePoints || type == RS2::EntityParabola;
                 bool shapes = false;
                 for (const RS_Graphic::DxfLineTypeElement& el: lt->elements)
                     shapes = shapes || (el.flags & 6) != 0;     // a shape or a text (GAS_LINE)
@@ -1427,6 +1434,63 @@ bool pointAlong(const RS_Entity* piece, double along, RS_Vector& at, double& ang
     }
 }
 
+/**
+ * An ellipse or a spline as the points of a polyline in drawing units, from its start, for a linetype laid out along the
+ * whole curve (2026-11-25 step 25, DWG TrueView 2027 with rtsuite\ltshapes\mkcurvetest.py: a whole ellipse takes its
+ * patterns as a circle does, from its parameter 0; an elliptic arc and a spline, open or closed, as a line does).
+ * perUnit: pixels per drawing unit - an ellipse within half a pixel; a spline: the lines LibreCAD draws it with
+ * (RS_Spline) or quadratic pieces cut to about half a pixel (LC_SplinePoints). closed: a whole ellipse.
+ */
+bool curvePoints(const RS_Entity* piece, double perUnit, std::vector<RS_Vector>& points, bool& closed)
+{
+    points.clear();
+    closed = false;
+    switch (piece->rtti()) {
+    case RS2::EntityEllipse: {
+        const auto* ellipse = static_cast<const RS_Ellipse*>(piece);
+        const RS_Vector major = ellipse->getMajorP();
+        const RS_Vector minor = RS_Vector(-major.y, major.x) * ellipse->getRatio();
+        const double a1 = ellipse->getAngle1(), a2 = ellipse->getAngle2();
+        double sweep = 2. * M_PI;
+        closed = !ellipse->isEllipticArc() || std::abs(std::remainder(a2 - a1, 2. * M_PI)) < RS_TOLERANCE_ANGLE;
+        if (!closed) {   // counter-clockwise from angle1 to angle2, clockwise when reversed (parameters, not angles)
+            sweep = std::fmod(ellipse->isReversed() ? a1 - a2 : a2 - a1, 2. * M_PI);
+            if (sweep <= 0.)
+                sweep += 2. * M_PI;
+            if (ellipse->isReversed())
+                sweep = -sweep;
+        }
+        const double rPx = std::max(major.magnitude(), minor.magnitude()) * perUnit;
+        const double step = rPx > 1. ? 2. * std::acos(std::max(-1., 1. - 0.5 / rPx)) : M_PI / 4.;
+        const int n = std::min(20000, std::max(8, int(std::ceil(std::abs(sweep) / step))));
+        for (int i = 0; i <= n; ++i) {
+            const double t = a1 + sweep * i / n;
+            points.push_back(ellipse->getCenter() + major * std::cos(t) + minor * std::sin(t));
+        }
+        break;
+    }
+    case RS2::EntitySpline:
+        for (const RS_Entity* line: *static_cast<const RS_EntityContainer*>(piece)) {
+            if (line == nullptr || line->rtti() != RS2::EntityLine)
+                continue;
+            if (points.empty())
+                points.push_back(static_cast<const RS_Line*>(line)->getStartpoint());
+            points.push_back(static_cast<const RS_Line*>(line)->getEndpoint());
+        }
+        break;
+    case RS2::EntitySplinePoints:
+    case RS2::EntityParabola: {
+        const double sizePx = (piece->getMax() - piece->getMin()).magnitude() * perUnit;
+        const int perQuad = std::min(256, std::max(8, int(std::ceil(std::sqrt(sizePx / 2.)))));
+        points = static_cast<const LC_SplinePoints*>(piece)->getStrokePoints(perQuad);
+        break;
+    }
+    default:
+        break;
+    }
+    return points.size() >= 2;
+}
+
 /** part [t0, t1] of segment a-b inside the box lo-hi (Liang-Barsky); false: none */
 bool clipToBox(const RS_Vector& a, const RS_Vector& b, const RS_Vector& lo, const RS_Vector& hi, double& t0, double& t1)
 {
@@ -1487,8 +1551,10 @@ bool clipToBox(const RS_Vector& a, const RS_Vector& b, const RS_Vector& lo, cons
  */
 void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, const QString& lineType, double scale)
 {
-    // the pass of drawEntityPlain: unselected entities, then the selected ones
-    if ((!e->isContainer() || e->rtti() == RS2::EntityPolyline) && e->isSelected() != painter->shouldDrawSelected())
+    // the pass of drawEntityPlain: unselected entities, then the selected ones (a spline: a container of the lines that
+    // draw it, drawn by drawEntityPlain in both passes)
+    if ((!e->isContainer() || e->rtti() == RS2::EntityPolyline || e->rtti() == RS2::EntitySpline)
+        && e->isSelected() != painter->shouldDrawSelected())
         return;
     RS_Graphic* graphic = container ? container->getGraphic() : nullptr;
     const RS_Graphic::DxfLineType* lt = graphic ? graphic->findDxfLineType(lineType) : nullptr;
@@ -1547,10 +1613,39 @@ void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, cons
     solid.setLineType(RS2::SolidLine);
     painter->setPen(solid);
 
-    // part [a, b] of a piece, as a line or as chords within half a pixel of the arc
+    // an ellipse or a spline piece: its polyline (curvePoints) and the length along it to each point; empty: a line, an
+    // arc or a circle
+    std::vector<RS_Vector> curve;
+    std::vector<double> curveAt;
+    auto pointOn = [&](const RS_Entity* piece, double along, RS_Vector& at, double& angle) -> bool {
+        if (curve.size() < 2)
+            return pointAlong(piece, along, at, angle);
+        const size_t i = std::min(curve.size() - 1, std::max<size_t>(1,
+            size_t(std::upper_bound(curveAt.begin(), curveAt.end(), along) - curveAt.begin())));
+        const double span = curveAt[i] - curveAt[i - 1];
+        const RS_Vector d = curve[i] - curve[i - 1];
+        angle = d.angle();
+        at = curve[i - 1] + (span > 0. ? d * ((along - curveAt[i - 1]) / span) : RS_Vector(0., 0.));
+        return true;
+    };
+
+    // part [a, b] of a piece, as a line or as chords within half a pixel of the arc (a curve: its polyline)
     auto drawAlong = [&](const RS_Entity* piece, double a, double b) {
         RS_Vector p, q;
         double angle = 0.;
+        if (curve.size() >= 2) {
+            if (!pointOn(piece, a, p, angle) || !pointOn(piece, b, q, angle))
+                return;
+            RS_Vector previous = toGui(p);
+            for (size_t i = std::upper_bound(curveAt.begin(), curveAt.end(), a) - curveAt.begin();
+                 i < curve.size() && curveAt[i] < b; ++i) {
+                const RS_Vector gui = toGui(curve[i]);
+                painter->drawLine(previous, gui);
+                previous = gui;
+            }
+            painter->drawLine(previous, toGui(q));
+            return;
+        }
         if (piece->rtti() == RS2::EntityLine) {
             if (pointAlong(piece, a, p, angle) && pointAlong(piece, b, q, angle))
                 painter->drawLine(toGui(p), toGui(q));
@@ -1575,7 +1670,7 @@ void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, cons
     auto drawDot = [&](const RS_Entity* piece, double at) {
         RS_Vector p;
         double angle = 0.;
-        if (pointAlong(piece, at, p, angle)) {
+        if (pointOn(piece, at, p, angle)) {
             const RS_Vector gui = toGui(p);
             painter->drawLine(gui, gui + RS_Vector(1., 0.));
         }
@@ -1587,7 +1682,7 @@ void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, cons
     auto drawShape = [&](const RS_Entity* piece, double along, double middle, const Place& place) {
         RS_Vector at;
         double angle = 0.;
-        if (!pointAlong(piece, along, at, angle))
+        if (!pointOn(piece, along, at, angle))
             return;
         const RS_Graphic::DxfLineTypeElement& el = *place.element;
         RS_Vector origin = at + RS_Vector(el.x, el.y).rotate(angle) * scale;
@@ -1596,7 +1691,7 @@ void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, cons
             turn += M_PI;
             RS_Vector pivot;
             double unused = 0.;
-            if ((el.flags & 2) && pointAlong(piece, middle, pivot, unused))
+            if ((el.flags & 2) && pointOn(piece, middle, pivot, unused))
                 origin = pivot * 2. - origin;
         }
         const double c = std::cos(turn) * scale, s = std::sin(turn) * scale;    // strokes come sized
@@ -1617,9 +1712,28 @@ void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, cons
     const RS_Vector viewMin = toGraph(0, getHeight()) - RS_Vector(reach, reach);
     const RS_Vector viewMax = toGraph(getWidth(), 0) + RS_Vector(reach, reach);
     for (const RS_Entity* piece: pieces) {
-        if (piece->rtti() != RS2::EntityLine && piece->rtti() != RS2::EntityArc && piece->rtti() != RS2::EntityCircle)
+        const RS2::EntityType type = piece->rtti();
+        const bool isCurve = type == RS2::EntityEllipse || type == RS2::EntitySpline
+                             || type == RS2::EntitySplinePoints || type == RS2::EntityParabola;
+        if (type != RS2::EntityLine && type != RS2::EntityArc && type != RS2::EntityCircle && !isCurve)
             continue;   // not in a polyline from a file
-        const double length = piece->getLength();
+        // a curve: along its polyline, the pattern from its start to its end over the whole curve (as one piece)
+        curve.clear();
+        curveAt.clear();
+        bool curveClosed = false;
+        if (isCurve) {
+            if (cull && !(piece->getMax().x >= viewMin.x && piece->getMin().x <= viewMax.x
+                          && piece->getMax().y >= viewMin.y && piece->getMin().y <= viewMax.y))
+                continue;
+            if (!curvePoints(piece, toGuiDX(1.), curve, curveClosed)) {
+                curve.clear();
+                continue;
+            }
+            curveAt.push_back(0.);
+            for (size_t i = 1; i < curve.size(); ++i)
+                curveAt.push_back(curveAt.back() + (curve[i] - curve[i - 1]).magnitude());
+        }
+        const double length = isCurve ? curveAt.back() : piece->getLength();
         if (!(length > 0.))
             continue;
         double from = 0., to = length;      // the part of the piece in view
@@ -1639,8 +1753,9 @@ void RS_GraphicView::drawComplexLineType(RS_Painter *painter, RS_Entity* e, cons
                 continue;
         }
         // a circle (TrueView 2027, mktexttest.py circles: radius 15 13.5 12 9 5 3.5 -> 4 4 3 2 2 texts, solid): round(C /
-        // pattern) patterns, at least 2, stretched to fit it from angle 0 - no rest, no half dash
-        const bool closed = piece->rtti() == RS2::EntityCircle;
+        // pattern) patterns, at least 2, stretched to fit it from angle 0 - no rest, no half dash; a whole ellipse the
+        // same from its parameter 0 (TrueView 2027, mkcurvetest.py closed: within .9 unit)
+        const bool closed = type == RS2::EntityCircle || curveClosed;
         double whole = period > RS_TOLERANCE ? std::floor(length / period + 1e-9) : 0.;
         if (closed && whole >= 1.)
             whole = std::max(2., std::round(length / period));
