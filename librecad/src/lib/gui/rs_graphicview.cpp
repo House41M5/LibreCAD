@@ -1066,6 +1066,19 @@ bool insideTextHatchOrDimension(const RS_Entity* e)
             return true;
     return false;
 }
+
+// e is part of a text (its letters) or a hatch: AutoCAD draws both solid whatever their linetype - DWG TrueView
+// 2027, 2026-11-25 step 24: TEXT / MTEXT 60 high in CENTER, DASHED, HIDDEN (own or by layer) and ANSI31 hatches in
+// HIDDEN all solid. A hatch pattern's own dashes are lines of their own, so they stay
+bool insideTextOrHatch(const RS_Entity* e)
+{
+    for (const RS_EntityContainer* p = e->getParent(); p != nullptr; p = p->getParent()) {
+        const RS2::EntityType t = p->rtti();
+        if (t == RS2::EntityMText || t == RS2::EntityText || t == RS2::EntityHatch)
+            return true;
+    }
+    return false;
+}
 } // namespace
 
 void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& patternOffset)
@@ -1078,6 +1091,10 @@ void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& p
 
 	// Getting pen from entity (or layer)
 	RS_Pen pen = e->getPen(true);
+    // letters and hatch lines: solid, as AutoCAD (the file's linetype below is skipped for them)
+    const bool solidAlways = insideTextOrHatch(e);
+    if (solidAlways)
+        pen.setLineType(RS2::SolidLine);
 
     // Avoid negative widths
     int w = std::max(static_cast<int>(pen.getWidth()), 0);
@@ -1140,7 +1157,7 @@ void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& p
     // has no name yet: it takes the file's linetype of the name it will be saved under, so it looks
     // the same before and after saving.
     RS_Graphic* graphic = draftMode ? nullptr : container->getGraphic();
-    if (graphic && !graphic->getDxfLineTypes().empty()) {
+    if (graphic && !solidAlways && !graphic->getDxfLineTypes().empty()) {
         QString name = pen.getLineTypeName();  // WATERLINE etc. come as SolidLine with their name
         if (name.isEmpty() && pen.getLineType() != RS2::SolidLine)
             name = RS_FilterDXFRW::lineTypeToName(pen.getLineType());
@@ -1157,8 +1174,8 @@ void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& p
                 // shapes or text in it (ZIGZAG, GAS_LINE) and plain dashes (HIDDEN, CENTER ...: 158,310 entities in the 36
                 // drawings of the kit, 2026-11-24 step 23): drawEntity draws it all as AutoCAD lays it out
                 // (drawComplexLineType), the entity draws nothing - not when the pattern is under 3 pixels and drawn
-                // solid; ellipses, splines ...: dashes as before; plain dashes in a text, hatch or dimension also as
-                // before (DWG TrueView draws letters solid, and theirs are shorter than a pattern here)
+                // solid; ellipses, splines ...: dashes as before; plain dashes in a dimension also as before (texts
+                // and hatches never get here: solid, step 24 - a dimension line follows DIMLTYPE in AutoCAD)
                 const RS2::EntityType type = e->rtti();
                 const bool drawnHere = type == RS2::EntityLine || type == RS2::EntityArc
                                        || type == RS2::EntityCircle || type == RS2::EntityPolyline;
