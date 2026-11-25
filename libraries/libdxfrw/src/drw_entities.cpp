@@ -722,8 +722,10 @@ bool DRW_Ellipse::parseCode(int code, dxfReader *reader){
 
 void DRW_Ellipse::applyExtrusion(){
     if (haveExtrusion) {
-        calculateAxis(extPoint);
-        extrudePoint(extPoint, &secPoint);
+        // The centre (10) and the major axis end (11) of an ELLIPSE are WCS already, not OCS: only its parameters run
+        // the other way round about a -Z normal (AutoCAD's MIRROR leaves one so). Extruding the axis as an OCS point
+        // mirrored it in x: such an elliptic arc came out turned 180 degrees about its centre (major axis along x) or
+        // tilted the wrong way (2026-11-25, DWG TrueView 2027 against LibreCAD: 1980 in 16 drawings of a plant kit).
         double intialparam = staparam;
         if (extPoint.z < 0.){
             staparam = M_PIx2 - endparam;

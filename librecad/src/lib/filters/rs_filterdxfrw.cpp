@@ -597,10 +597,13 @@ void RS_FilterDXFRW::addCircle(const DRW_Circle& data) {
 void RS_FilterDXFRW::addArc(const DRW_Arc& data) {
     RS_DEBUG->print("RS_FilterDXF::addArc");
     RS_Vector v(data.basePoint.x, data.basePoint.y);
+    // normal -Z (DRW_Arc::applyExtrusion turned it counter-clockwise on the page: pi - angle, start and end swapped):
+    // taken back as a reversed arc, from its own start clockwise - the way AutoCAD lays its linetype along it
+    const bool down = fabs(data.extPoint.x) < 0.015625 && fabs(data.extPoint.y) < 0.015625 && data.extPoint.z < 0.;
     RS_ArcData d(v, data.radious,
-                 data.staangle,
-                 data.endangle,
-                 false);
+                 down ? data.endangle : data.staangle,
+                 down ? data.staangle : data.endangle,
+                 down);
     RS_Arc* entity = new RS_Arc(currentContainer, d);
     setEntityAttributes(entity, &data);
 
@@ -620,14 +623,21 @@ void RS_FilterDXFRW::addEllipse(const DRW_Ellipse& data) {
 
 	RS_Vector v1(data.basePoint.x, data.basePoint.y);
 	RS_Vector v2(data.secPoint.x, data.secPoint.y);
+	double ang1 = data.staparam;
 	double ang2 = data.endparam;
-	if (fabs(ang2 - 2.*M_PI) < RS_TOLERANCE &&
-			fabs(data.staparam) < RS_TOLERANCE)
-		ang2 = 0.;
+	const bool whole = fabs(ang2 - 2.*M_PI) < RS_TOLERANCE && fabs(ang1) < RS_TOLERANCE;
+	// normal -Z (an ELLIPSE AutoCAD has mirrored): DRW_Ellipse::applyExtrusion turned its parameters to run
+	// counter-clockwise on the page (2pi - t, start and end swapped); taken back as a reversed ellipse, from its own
+	// start clockwise - the way AutoCAD lays its linetype along it, and what LibreCAD's own Mirror leaves
+	const bool down = data.extPoint.z < 0.;
+	if (whole)
+		ang1 = ang2 = 0.;
+	else if (down)
+		std::swap(ang1, ang2);
 	RS_Ellipse* entity = new RS_Ellipse{currentContainer,
 										{v1, v2,
 										data.ratio,
-										data.staparam, ang2, false}};
+										ang1, ang2, down}};
     setEntityAttributes(entity, &data);
 
     currentContainer->addEntity(entity);

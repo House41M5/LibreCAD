@@ -1451,7 +1451,9 @@ bool curvePoints(const RS_Entity* piece, double perUnit, std::vector<RS_Vector>&
         const RS_Vector major = ellipse->getMajorP();
         const RS_Vector minor = RS_Vector(-major.y, major.x) * ellipse->getRatio();
         const double a1 = ellipse->getAngle1(), a2 = ellipse->getAngle2();
-        double sweep = 2. * M_PI;
+        // a whole one too runs clockwise when reversed (mirrored in LibreCAD, a mirrored INSERT, normal -Z in the file):
+        // DWG TrueView lays it from parameter 0 the way it runs (step 26)
+        double sweep = ellipse->isReversed() ? -2. * M_PI : 2. * M_PI;
         closed = !ellipse->isEllipticArc() || std::abs(std::remainder(a2 - a1, 2. * M_PI)) < RS_TOLERANCE_ANGLE;
         if (!closed) {   // counter-clockwise from angle1 to angle2, clockwise when reversed (parameters, not angles)
             sweep = std::fmod(ellipse->isReversed() ? a1 - a2 : a2 - a1, 2. * M_PI);
