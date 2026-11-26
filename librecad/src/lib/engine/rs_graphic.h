@@ -370,11 +370,34 @@ public:
         return dxfLineTypes;
     }
     /**
+     * The drawing settings an undo cycle puts back (kai fork, plans-win card libredwg-ltype-text-dwg steps 28-29):
+     * header variables ($LTSCALE, units, dimension style, grid, paper, point style ...), the LTYPE table, print
+     * margins and pages, the isometric crosshair.
+     */
+    struct SettingsState {
+        RS_VariableDict variables;
+        std::vector<DxfLineType> lineTypes;
+        double margins[4] = {0., 0., 0., 0.};   // left top right bottom, mm
+        int pagesH = 1;
+        int pagesV = 1;
+        RS2::CrosshairType crosshair = RS2::TopCrosshair;
+    };
+    SettingsState settingsState() const;
+    /** puts a state in (an undo / redo step); regenerate: splines are rebuilt and the grid redrawn */
+    void setSettingsState(const SettingsState& s, bool regenerate);
+    /**
+     * One undo cycle from `before` to the settings now; nothing recorded when nothing changed. regenerate (Drawing
+     * Preferences): dimensions get rebuilt copies in the same cycle when $DIM* / unit variables changed (text placed
+     * anew only for $DIMTXT / $DIMGAP / $DIMTIH / $DIMSCALE), splines are rebuilt, Undo / Redo redraw the grid.
+     * true: recorded.
+     */
+    bool recordSettingsChange(const SettingsState& before, bool regenerate);
+    /**
      * Linetype Manager OK: the new LTYPE table and $LTSCALE in one undo cycle - Edit > Undo puts the old table
      * (loaded / reloaded / deleted linetypes) and the old global scale back, Redo the new ones.
      */
     void changeLineTypeTable(const std::vector<DxfLineType>& lts, double ltscale);
-    /** RS_Undo: frees a table change no longer reachable by undo / redo; anything else as RS_Document */
+    /** RS_Undo: frees a settings change no longer reachable by undo / redo; anything else as RS_Document */
     void removeUndoable(RS_Undoable* u) override;
 
     friend std::ostream& operator << (std::ostream& os, RS_Graphic& g);
@@ -406,7 +429,7 @@ private:
 
         std::vector<DxfLineType> dxfLineTypes;
         QHash<QString, size_t> dxfLineTypeIndex;   // upper-case name -> dxfLineTypes
-        std::vector<std::unique_ptr<RS_Undoable>> lineTypeTableUndos;  // changeLineTypeTable's undo records
+        std::vector<std::unique_ptr<RS_Undoable>> settingsUndos;  // recordSettingsChange's undo records
 };
 
 

@@ -652,10 +652,9 @@ void QG_DlgOptionsDrawing::validate() {
             graphic->addVariable("$LTSCALE", ltscale, 40);
         }
 
-        // update all dimension and spline entities in the graphic to match the new settings:
-        // update text position when text height or text gap changed
-        graphic->updateDimensions(ok1);
-        graphic->updateSplines();
+        // dimensions and splines are rebuilt after the dialog by RS_Graphic::recordSettingsChange
+        // (RS_ActionOptionsDrawing): only when their variables changed, in one undo cycle with them (kai fork,
+        // plans-win card libredwg-ltype-text-dwg step 29) - here every OK re-placed every dimension text
 
 		// Points drawing style:
 		// Get currently selected point style from which button is checked

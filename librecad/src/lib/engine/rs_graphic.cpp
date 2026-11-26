@@ -24,7 +24,9 @@
 **
 **********************************************************************/
 
+#include <algorithm>
 #include <iostream>
+#include <iterator>
 #include <cmath>
 
 #include <QDir>
@@ -35,8 +37,11 @@
 #include "lc_defaults.h"
 #include "rs_block.h"
 #include "rs_debug.h"
+#include "rs_dimension.h"
 #include "rs_dialogfactory.h"
 #include "rs_fileio.h"
+#include "rs_graphicview.h"
+#include "rs_information.h"
 #include "rs_layer.h"
 #include "rs_math.h"
 #include "rs_settings.h"
@@ -924,46 +929,223 @@ void RS_Graphic::setDxfLineTypes(const std::vector<DxfLineType>& lts) {
 }
 
 namespace {
+bool sameVariable(const RS_Variable& x, const RS_Variable& y) {
+    if (x.getType() != y.getType() || x.getCode() != y.getCode())
+        return false;
+    switch (x.getType()) {
+    case RS2::VariableString:
+        return x.getString() == y.getString();
+    case RS2::VariableInt:
+        return x.getInt() == y.getInt();
+    case RS2::VariableDouble:
+        return x.getDouble() == y.getDouble();
+    case RS2::VariableVector: {
+        const RS_Vector u = x.getVector();
+        const RS_Vector v = y.getVector();
+        return u.valid == v.valid && u.x == v.x && u.y == v.y && u.z == v.z;
+    }
+    default:
+        return true;
+    }
+}
+
+/** as sameVariable, numbers equal within the 6 significant digits Drawing Preferences shows and writes back */
+bool nearVariable(const RS_Variable& x, const RS_Variable& y) {
+    if (x.getType() == RS2::VariableDouble && y.getType() == RS2::VariableDouble && x.getCode() == y.getCode()) {
+        const double a = x.getDouble();
+        const double b = y.getDouble();
+        return std::abs(a - b) <= 1e-5 * std::max({1.0, std::abs(a), std::abs(b)});
+    }
+    return sameVariable(x, y);
+}
+
+bool sameVariables(const QHash<QString, RS_Variable>& a, const QHash<QString, RS_Variable>& b) {
+    if (a.size() != b.size())
+        return false;
+    for (auto it = a.cbegin(); it != a.cend(); ++it) {
+        const auto jt = b.constFind(it.key());
+        if (jt == b.cend() || !sameVariable(it.value(), jt.value()))
+            return false;
+    }
+    return true;
+}
+
+/** a variable whose name `pick` takes differs (by `same`) between a and b, or is in only one of them */
+template <class Pick>
+bool variablesDiffer(const QHash<QString, RS_Variable>& a, const QHash<QString, RS_Variable>& b, Pick pick,
+                     bool (*same)(const RS_Variable&, const RS_Variable&)) {
+    for (auto it = a.cbegin(); it != a.cend(); ++it) {
+        if (!pick(it.key()))
+            continue;
+        const auto jt = b.constFind(it.key());
+        if (jt == b.cend() || !same(it.value(), jt.value()))
+            return true;
+    }
+    for (auto it = b.cbegin(); it != b.cend(); ++it) {
+        if (pick(it.key()) && !a.contains(it.key()))
+            return true;
+    }
+    return false;
+}
+
 /**
- * One Linetype Manager OK as an undo record (kai fork 2026-11-26, plans-win card libredwg-ltype-text-dwg step 28):
- * the LTYPE table and $LTSCALE before and after. Undo / redo swap them in; RS_ActionEditUndo then marks the
- * drawing modified and redraws, and the Line type lists read the table again when they open.
+ * Every dimension / leader of the drawing gets a rebuilt copy right after it (drawing order kept) and the original
+ * is deleted, both into the open undo cycle - Undo brings the originals back as they were, text position included.
+ * autoText: the copies' text goes to the automatic place (it changed size / gap / orientation).
  */
-class LC_LineTypeTableUndo : public RS_Undoable {
+void replaceDimensions(RS_Graphic* g, bool autoText, std::vector<RS_Entity*>& originals,
+                       std::vector<RS_Entity*>& copies) {
+    for (int i = 0; i < static_cast<int>(g->count()); ++i) {
+        RS_Entity* e = g->entityAt(i);
+        if (e == nullptr || e->isUndone())
+            continue;
+        const bool dim = RS_Information::isDimension(e->rtti());
+        if (!dim && e->rtti() != RS2::EntityDimLeader)
+            continue;
+        RS_Entity* copy = e->clone();
+        if (dim)
+            static_cast<RS_Dimension*>(copy)->updateDim(autoText);
+        else
+            copy->update();
+        e->setSelected(false);
+        copy->setSelected(false);
+        e->setUndoState(true);
+        g->addUndoable(e);
+        g->insertEntity(++i, copy);
+        g->addUndoable(copy);
+        originals.push_back(e);
+        copies.push_back(copy);
+    }
+}
+
+bool sameElement(const RS_Graphic::DxfLineTypeElement& a, const RS_Graphic::DxfLineTypeElement& b) {
+    return a.flags == b.flags && a.shape == b.shape && a.scale == b.scale && a.rotation == b.rotation
+           && a.x == b.x && a.y == b.y && a.text == b.text && a.styleHandle == b.styleHandle
+           && a.styleName == b.styleName && a.styleFont == b.styleFont && a.styleBigFont == b.styleBigFont
+           && a.styleFlags == b.styleFlags && a.styleHeight == b.styleHeight && a.styleWidth == b.styleWidth
+           && a.styleOblique == b.styleOblique;
+}
+
+bool sameLineType(const RS_Graphic::DxfLineType& a, const RS_Graphic::DxfLineType& b) {
+    return a.name == b.name && a.description == b.description && a.pattern == b.pattern
+           && std::equal(a.elements.begin(), a.elements.end(), b.elements.begin(), b.elements.end(), sameElement);
+}
+
+bool sameSettings(const RS_Graphic::SettingsState& a, const RS_Graphic::SettingsState& b) {
+    return sameVariables(a.variables.getVariableDict(), b.variables.getVariableDict())
+           && std::equal(a.lineTypes.begin(), a.lineTypes.end(), b.lineTypes.begin(), b.lineTypes.end(),
+                         sameLineType)
+           && std::equal(std::begin(a.margins), std::end(a.margins), std::begin(b.margins))
+           && a.pagesH == b.pagesH && a.pagesV == b.pagesV && a.crosshair == b.crosshair;
+}
+
+/**
+ * One settings change as an undo record (kai fork 2026-11-26, plans-win card libredwg-ltype-text-dwg steps 28-29:
+ * Linetype Manager OK, Drawing Preferences OK): the whole settings state before and after. Undo / redo swap it in;
+ * RS_ActionEditUndo then marks the drawing modified and redraws, and the Line type lists read the table again
+ * when they open.
+ */
+class LC_SettingsUndo : public RS_Undoable {
 public:
-    LC_LineTypeTableUndo(RS_Graphic* g, std::vector<RS_Graphic::DxfLineType> oldTable, double oldScale,
-                         std::vector<RS_Graphic::DxfLineType> newTable, double newScale)
-        : graphic(g), before(std::move(oldTable)), after(std::move(newTable)), scaleBefore(oldScale),
-          scaleAfter(newScale) {}
+    LC_SettingsUndo(RS_Graphic* g, RS_Graphic::SettingsState oldState, RS_Graphic::SettingsState newState,
+                    bool regen)
+        : graphic(g), before(std::move(oldState)), after(std::move(newState)), regenerate(regen) {}
 
     void undoStateChanged(bool undone) override {
-        graphic->setDxfLineTypes(undone ? before : after);
-        graphic->addVariable("$LTSCALE", undone ? scaleBefore : scaleAfter, 40);
+        graphic->setSettingsState(undone ? before : after, regenerate);
+        // RS_UndoCycle toggles its undoables in pointer order and an entity coming back rebuilds itself from the
+        // variables of that moment: rebuild the dimensions this cycle brings back now that the variables are set
+        for (RS_Entity* e: undone ? originals : copies)
+            e->update();
     }
+
+    // dimensions replaced in the same undo cycle (replaceDimensions): owned by the drawing / its undo history
+    std::vector<RS_Entity*> originals, copies;
 
 private:
     RS_Graphic* graphic;
-    std::vector<RS_Graphic::DxfLineType> before, after;
-    double scaleBefore, scaleAfter;
+    RS_Graphic::SettingsState before, after;
+    bool regenerate;
 };
 }
 
-void RS_Graphic::changeLineTypeTable(const std::vector<DxfLineType>& lts, double ltscale) {
-    // copies of both tables first: lts may be this graphic's own table
-    auto u = std::make_unique<LC_LineTypeTableUndo>(this, dxfLineTypes, getVariableDouble("$LTSCALE", 1.), lts,
-                                                    ltscale);
-    RS_Undoable* record = u.get();
-    lineTypeTableUndos.push_back(std::move(u));
+RS_Graphic::SettingsState RS_Graphic::settingsState() const {
+    SettingsState s;
+    s.variables = variableDict;
+    s.lineTypes = dxfLineTypes;
+    s.margins[0] = marginLeft;
+    s.margins[1] = marginTop;
+    s.margins[2] = marginRight;
+    s.margins[3] = marginBottom;
+    s.pagesH = pagesNumH;
+    s.pagesV = pagesNumV;
+    s.crosshair = crosshairType;
+    return s;
+}
+
+void RS_Graphic::setSettingsState(const SettingsState& s, bool regenerate) {
+    variableDict = s.variables;
+    setDxfLineTypes(s.lineTypes);
+    marginLeft = s.margins[0];
+    marginTop = s.margins[1];
+    marginRight = s.margins[2];
+    marginBottom = s.margins[3];
+    pagesNumH = s.pagesH;
+    pagesNumV = s.pagesV;
+    crosshairType = s.crosshair;
+    if (regenerate) {
+        // dimensions are not rebuilt here: the cycle's own original / rebuilt copies come back with it
+        updateSplines();
+        RS_DIALOGFACTORY->updateCoordinateWidget(RS_Vector(0.0, 0.0), RS_Vector(0.0, 0.0), true);
+        if (RS_GraphicView* view = getGraphicView())
+            view->redraw(RS2::RedrawGrid);
+    }
+}
+
+bool RS_Graphic::recordSettingsChange(const SettingsState& before, bool regenerate) {
+    SettingsState now = settingsState();
+    if (sameSettings(before, now))
+        return false;
+    // dimensions draw from the $DIM* and unit variables; their text is placed anew only when its size, gap or
+    // orientation changed (Drawing Preferences used to re-place every dimension text on every OK)
+    const auto& was = before.variables.getVariableDict();
+    const auto& is = now.variables.getVariableDict();
+    const bool dims = regenerate && variablesDiffer(was, is, [](const QString& k) {
+        return k.startsWith("$DIM") || k == "$INSUNITS" || k == "$LUNITS" || k == "$LUPREC" || k == "$AUNITS"
+               || k == "$AUPREC";
+    }, sameVariable);
+    const bool autoText = dims && variablesDiffer(was, is, [](const QString& k) {
+        return k == "$DIMTXT" || k == "$DIMGAP" || k == "$DIMTIH" || k == "$DIMSCALE";
+    }, nearVariable);
+    auto u = std::make_unique<LC_SettingsUndo>(this, before, std::move(now), regenerate);
+    LC_SettingsUndo* record = u.get();
+    settingsUndos.push_back(std::move(u));
     startUndoCycle();
     addUndoable(record);
+    if (dims)
+        replaceDimensions(this, autoText, record->originals, record->copies);
     endUndoCycle();
-    record->undoStateChanged(false);
+    if (regenerate) {
+        updateSplines();
+        if (dims)
+            updateInserts();    // dimensions inside blocks
+    }
+    setModified(true);
+    return true;
+}
+
+void RS_Graphic::changeLineTypeTable(const std::vector<DxfLineType>& lts, double ltscale) {
+    const SettingsState before = settingsState();
+    if (&lts != &dxfLineTypes)  // lts may be this graphic's own table: setDxfLineTypes clears it first
+        setDxfLineTypes(lts);
+    addVariable("$LTSCALE", ltscale, 40);
+    recordSettingsChange(before, false);
 }
 
 void RS_Graphic::removeUndoable(RS_Undoable* u) {
-    for (auto it = lineTypeTableUndos.begin(); it != lineTypeTableUndos.end(); ++it) {
+    for (auto it = settingsUndos.begin(); it != settingsUndos.end(); ++it) {
         if (it->get() == u) {
-            lineTypeTableUndos.erase(it);
+            settingsUndos.erase(it);
             return;
         }
     }

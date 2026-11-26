@@ -28,6 +28,7 @@
 
 #include <QAction>
 #include "rs_dialogfactory.h"
+#include "rs_graphic.h"
 #include "rs_graphicview.h"
 
 
@@ -49,7 +50,11 @@ void RS_ActionOptionsDrawing::init(int status) {
 
 void RS_ActionOptionsDrawing::trigger() {
     if (graphic) {
+        // the dialog writes straight into the drawing (its isometric grid / crosshair buttons even before OK):
+        // whatever it changed is one undo cycle (kai fork, plans-win card libredwg-ltype-text-dwg step 29)
+        const RS_Graphic::SettingsState before = graphic->settingsState();
         RS_DIALOGFACTORY->requestOptionsDrawingDialog(*graphic);
+        graphic->recordSettingsChange(before, true);
         RS_DIALOGFACTORY->updateCoordinateWidget(RS_Vector(0.0,0.0),
                 RS_Vector(0.0,0.0),
                 true);
