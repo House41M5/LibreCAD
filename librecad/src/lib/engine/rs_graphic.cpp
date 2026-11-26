@@ -923,6 +923,53 @@ void RS_Graphic::setDxfLineTypes(const std::vector<DxfLineType>& lts) {
         addDxfLineType(lt);
 }
 
+namespace {
+/**
+ * One Linetype Manager OK as an undo record (kai fork 2026-11-26, plans-win card libredwg-ltype-text-dwg step 28):
+ * the LTYPE table and $LTSCALE before and after. Undo / redo swap them in; RS_ActionEditUndo then marks the
+ * drawing modified and redraws, and the Line type lists read the table again when they open.
+ */
+class LC_LineTypeTableUndo : public RS_Undoable {
+public:
+    LC_LineTypeTableUndo(RS_Graphic* g, std::vector<RS_Graphic::DxfLineType> oldTable, double oldScale,
+                         std::vector<RS_Graphic::DxfLineType> newTable, double newScale)
+        : graphic(g), before(std::move(oldTable)), after(std::move(newTable)), scaleBefore(oldScale),
+          scaleAfter(newScale) {}
+
+    void undoStateChanged(bool undone) override {
+        graphic->setDxfLineTypes(undone ? before : after);
+        graphic->addVariable("$LTSCALE", undone ? scaleBefore : scaleAfter, 40);
+    }
+
+private:
+    RS_Graphic* graphic;
+    std::vector<RS_Graphic::DxfLineType> before, after;
+    double scaleBefore, scaleAfter;
+};
+}
+
+void RS_Graphic::changeLineTypeTable(const std::vector<DxfLineType>& lts, double ltscale) {
+    // copies of both tables first: lts may be this graphic's own table
+    auto u = std::make_unique<LC_LineTypeTableUndo>(this, dxfLineTypes, getVariableDouble("$LTSCALE", 1.), lts,
+                                                    ltscale);
+    RS_Undoable* record = u.get();
+    lineTypeTableUndos.push_back(std::move(u));
+    startUndoCycle();
+    addUndoable(record);
+    endUndoCycle();
+    record->undoStateChanged(false);
+}
+
+void RS_Graphic::removeUndoable(RS_Undoable* u) {
+    for (auto it = lineTypeTableUndos.begin(); it != lineTypeTableUndos.end(); ++it) {
+        if (it->get() == u) {
+            lineTypeTableUndos.erase(it);
+            return;
+        }
+    }
+    RS_Document::removeUndoable(u);
+}
+
 
 
 /**

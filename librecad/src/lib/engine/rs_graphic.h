@@ -29,6 +29,7 @@
 #ifndef RS_GRAPHIC_H
 #define RS_GRAPHIC_H
 
+#include <memory>
 #include <vector>
 #include <QDateTime>
 #include <QHash>
@@ -368,6 +369,13 @@ public:
     const std::vector<DxfLineType>& getDxfLineTypes() const {
         return dxfLineTypes;
     }
+    /**
+     * Linetype Manager OK: the new LTYPE table and $LTSCALE in one undo cycle - Edit > Undo puts the old table
+     * (loaded / reloaded / deleted linetypes) and the old global scale back, Redo the new ones.
+     */
+    void changeLineTypeTable(const std::vector<DxfLineType>& lts, double ltscale);
+    /** RS_Undo: frees a table change no longer reachable by undo / redo; anything else as RS_Document */
+    void removeUndoable(RS_Undoable* u) override;
 
     friend std::ostream& operator << (std::ostream& os, RS_Graphic& g);
 
@@ -398,6 +406,7 @@ private:
 
         std::vector<DxfLineType> dxfLineTypes;
         QHash<QString, size_t> dxfLineTypeIndex;   // upper-case name -> dxfLineTypes
+        std::vector<std::unique_ptr<RS_Undoable>> lineTypeTableUndos;  // changeLineTypeTable's undo records
 };
 
 

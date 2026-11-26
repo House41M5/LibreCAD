@@ -325,18 +325,14 @@ bool LC_DlgLineTypes::applyToGraphic()
 {
     if (graphic == nullptr)
         return false;
-    bool changed = false;
-    if (tableChanged) {
-        graphic->setDxfLineTypes(table);
-        changed = true;
-    }
     const double old = graphic->getVariableDouble("$LTSCALE", 1.);
     const double ltscale = positive(leGlobal->text(), old);
-    if (std::fabs(ltscale - old) > 1e-12) {
-        graphic->addVariable("$LTSCALE", ltscale, 40);
-        changed = true;
-    }
-    return changed;
+    const bool scaleChanged = std::fabs(ltscale - old) > 1e-12;
+    if (!tableChanged && !scaleChanged)
+        return false;
+    // table and global scale as one undo cycle: Ctrl+Z after OK puts both back (step 28)
+    graphic->changeLineTypeTable(tableChanged ? table : graphic->getDxfLineTypes(), scaleChanged ? ltscale : old);
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
