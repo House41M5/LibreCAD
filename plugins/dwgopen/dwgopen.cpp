@@ -17,7 +17,10 @@
 //          The DWG itself is never written; the DXF goes to Documents/LibreCAD/from-dwg/, or to DWGTASK_OUT when
 //          that is set (dwgtask.py reads it; the plugin reads it too, for the "converted before" question).
 //          "บันทึกเป็น DWG…" (after Save as) converts the active drawing's DXF file with
-//          `dwgtask.py todwg <dxf> <target>` (lc2dwg.py + LibreDWG dxf2dwg) into an AutoCAD 2000 DWG.
+//          `dwgtask.py todwg <dxf> <target>` (lc2dwg.py + ODA File Converter or LibreDWG dxf2dwg) into a DWG of the
+//          version dwgtask.py picks and prints as "รุ่น DWG: …" (the source DWG's when the side file knows it, else
+//          AutoCAD 2000); the boxes show that line. Until 2026-12-11 they said "AutoCAD 2000" whatever was written
+//          (card librecad-factory-drawings step 149).
 //          Until 2026-10-25 both went through `ruby -S rake`; Smart App Control then blocked scoop's ruby
 //          (event 3077 on x64-ucrt-ruby400.dll) and both buttons died - user chose to call Python directly.
 //          rake dwg / todwg still exist and call the same dwgtask.py.
@@ -209,7 +212,8 @@ void LC_DwgOpen::install()
     QAction *saveAs = win->findChild<QAction *>(QStringLiteral("FileSaveAs"));
     auto *actSave = new QAction(dwgIcon(save ? save->icon() : fallback), tr8("บันทึกเป็น DWG…"), this);
     actSave->setObjectName(QStringLiteral("FileSaveDwg"));
-    tip = tr8("บันทึกแบบที่เปิดอยู่เป็น DWG (AutoCAD 2000) จากไฟล์ DXF ของแบบนี้ (ไฟล์ DXF ไม่ถูกแก้ · DWG เดิมเก็บเป็น .bak)");
+    tip = tr8("บันทึกแบบที่เปิดอยู่เป็น DWG จากไฟล์ DXF ของแบบนี้ (รุ่นเท่า DWG ต้นฉบับเมื่อรู้ ไม่งั้น AutoCAD 2000 · "
+              "ไฟล์ DXF ไม่ถูกแก้ · DWG เดิมเก็บเป็น .bak)");
     actSave->setToolTip(tip);
     actSave->setStatusTip(tip);
     connect(actSave, &QAction::triggered, this, [this] { saveAsDwg(QString()); });
@@ -231,7 +235,8 @@ void LC_DwgOpen::install()
         QTimer::singleShot(3000, this, [this, autoSave] { saveAsDwg(autoSave); });
 }
 
-bool LC_DwgOpen::runTask(const QStringList &args, const QString &title, const QString &busy, QString *out)
+bool LC_DwgOpen::runTask(const QStringList &args, const QString &title, const QString &busy, QString *out,
+                         QString *version)
 {
     QMainWindow *win = mainWindow();
     const QString python = findPython();
@@ -281,10 +286,17 @@ bool LC_DwgOpen::runTask(const QStringList &args, const QString &title, const QS
     dlg.close();
 
     const QString log = QString::fromUtf8(proc.readAll()).replace(QStringLiteral("\r"), QString());
+    // "รุ่น DWG: AutoCAD 2018 (เท่าต้นฉบับ)" - todwg's version line (dwgtask.py todwg), empty when it is not there
+    const QString verTag = tr8("รุ่น DWG: ");
     out->clear();
-    for (const QString &line : log.split('\n'))
+    if (version)
+        version->clear();
+    for (const QString &line : log.split('\n')) {
         if (line.startsWith(QStringLiteral("OUT: ")))
             *out = line.mid(5).trimmed();
+        else if (version && line.startsWith(verTag))
+            *version = line.mid(verTag.size()).trimmed();
+    }
 
     if (timedOut || proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0 || out->isEmpty()
         || !QFileInfo::exists(*out)) {
@@ -440,7 +452,7 @@ void LC_DwgOpen::saveAsDwg(const QString &presetTarget)
         QString dir = settings.value(QStringLiteral("lastSaveDir")).toString();
         if (dir.isEmpty() || !QFileInfo(dir).isDir())
             dir = QFileInfo(dxf).absolutePath();
-        target = QFileDialog::getSaveFileName(win, tr8("บันทึกเป็น DWG (AutoCAD 2000)"),
+        target = QFileDialog::getSaveFileName(win, saveTitle(),
                                               dir + QStringLiteral("/") + QFileInfo(dxf).completeBaseName()
                                                   + QStringLiteral(".dwg"),
                                               tr8("DWG (*.dwg)"));
@@ -451,15 +463,17 @@ void LC_DwgOpen::saveAsDwg(const QString &presetTarget)
         settings.setValue(QStringLiteral("lastSaveDir"), QFileInfo(target).absolutePath());
     }
 
-    QString out;
+    QString out, version;
     if (!runTask({QStringLiteral("todwg"), dxf, QFileInfo(target).absoluteFilePath()}, saveTitle(),
-                 tr8("กำลังบันทึก %1 เป็น DWG …").arg(QFileInfo(dxf).fileName()), &out))
+                 tr8("กำลังบันทึก %1 เป็น DWG …").arg(QFileInfo(dxf).fileName()), &out, &version))
         return;
+    if (version.isEmpty())  // an older dwgtask.py without the line: a plain phrase, not a guessed version
+        version = tr8("รุ่นตามที่ dwgtask.py เลือก");
     if (win->statusBar())
-        win->statusBar()->showMessage(tr8("บันทึก DWG แล้ว: %1").arg(QDir::toNativeSeparators(out)), 15000);
+        win->statusBar()->showMessage(tr8("บันทึก DWG แล้ว · %1: %2").arg(version, QDir::toNativeSeparators(out)), 15000);
     if (!test)
         QMessageBox::information(win, saveTitle(),
-                                 tr8("บันทึกแล้ว: %1\n\nแบบ AutoCAD 2000 · ทำจาก %2\n"
+                                 tr8("บันทึกแล้ว: %1\n\nแบบ %2 · ทำจาก %3\n"
                                      "ถ้ามี DWG ชื่อนี้อยู่ก่อน ไฟล์เดิมถูกเก็บเป็น .bak-<เวลา> ข้างไฟล์")
-                                     .arg(QDir::toNativeSeparators(out), QDir::toNativeSeparators(dxf)));
+                                     .arg(QDir::toNativeSeparators(out), version, QDir::toNativeSeparators(dxf)));
 }
