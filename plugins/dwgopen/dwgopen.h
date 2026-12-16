@@ -38,8 +38,11 @@ private:
     void openDwg(const QString &dwg);
     void saveAsDwg(const QString &presetTarget);
     QString activeDxfPath(QMdiSubWindow *sub);
+    // out == nullptr: a check (card step 161 b) - no OUT line needed, no box when it fails, the busy box only
+    // after 0.7 s; ask: todwg's "ถาม:" line when it exits 3 (nothing written, no box); whole: everything printed
     bool runTask(const QStringList &args, const QString &title, const QString &busy, QString *out,
-                 QString *version = nullptr, QStringList *notes = nullptr);
+                 QString *version = nullptr, QStringList *notes = nullptr, QString *ask = nullptr,
+                 QString *whole = nullptr);
     static QString saveTitle();
     QMainWindow *mainWindow() const;
     bool installed = false;

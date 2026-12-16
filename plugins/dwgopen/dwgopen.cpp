@@ -24,6 +24,13 @@
 //          The end box lists every "แจ้ง: <line>" todwg prints (card step 161 c, 2026-12-16): the side file used or
 //          why none, the writer, what did not come back (edited entities, dimensions left in pieces, links) - a
 //          line starting "⚠" makes it a warning box. What those lines say is dwgtask.py's / lcside.py's to change.
+//          Card step 161 b (2026-12-16): before the "converted before" box, "เปิด DWG…" asks `dwgtask.py check
+//          <dwg>` whether from-dwg's DXF still goes with the DWG ("สถานะ: same|changed|other|unknown|none", from
+//          the stamps its side file keeps): changed (edited in AutoCAD since?) / other (another DWG of that name)
+//          = a warning box with "แปลงใหม่" the default - it opened the old DXF by default, and saving that back
+//          wrote over the edit. todwg over a DWG changed since prints "ถาม: <line>" and exits 3, nothing
+//          written: the user is asked, "บันทึกทับ" runs it again with --overwrite. An older dwgtask.py / a
+//          failed check = the boxes as before.
 //          Until 2026-10-25 both went through `ruby -S rake`; Smart App Control then blocked scoop's ruby
 //          (event 3077 on x64-ucrt-ruby400.dll) and both buttons died - user chose to call Python directly.
 //          rake dwg / todwg still exist and call the same dwgtask.py.
@@ -56,6 +63,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QInputDialog>
+#include <QLocale>
 #include <QMainWindow>
 #include <QMdiArea>
 #include <QMdiSubWindow>
@@ -239,13 +247,15 @@ void LC_DwgOpen::install()
 }
 
 bool LC_DwgOpen::runTask(const QStringList &args, const QString &title, const QString &busy, QString *out,
-                         QString *version, QStringList *notes)
+                         QString *version, QStringList *notes, QString *ask, QString *whole)
 {
     QMainWindow *win = mainWindow();
     const QString python = findPython();
     const QString tools = QDir::homePath() + QStringLiteral("/dxf-tools");
     const QString script = tools + QStringLiteral("/dwgtask.py");
     if (python.isEmpty() || !QFileInfo::exists(script)) {
+        if (!out)  // a check: the job itself says it
+            return false;
         QMessageBox::warning(win, title,
                              tr8("ต้องมี Python (python.org) ที่ลง ezdxf แล้ว และ %1").arg(QDir::toNativeSeparators(script)));
         return false;
@@ -264,7 +274,10 @@ bool LC_DwgOpen::runTask(const QStringList &args, const QString &title, const QS
     dlg.setWindowModality(Qt::WindowModal);
     dlg.setMinimumDuration(0);
     dlg.setCancelButton(nullptr);
-    dlg.show();
+    if (out)
+        dlg.show();
+    else  // a check: most take well under a second (a stat), the box only when it reads a DWG
+        QTimer::singleShot(700, &dlg, [&dlg] { dlg.show(); });
 
     QEventLoop loop;
     QTimer timeout;
@@ -290,25 +303,38 @@ bool LC_DwgOpen::runTask(const QStringList &args, const QString &title, const QS
 
     const QString log = QString::fromUtf8(proc.readAll()).replace(QStringLiteral("\r"), QString());
     // "รุ่น DWG: AutoCAD 2018 (เท่าต้นฉบับ)" - todwg's version line (dwgtask.py todwg), empty when it is not there;
-    // "แจ้ง: <line>" - a line for the end box (card step 161 c), in the order printed
+    // "แจ้ง: <line>" - a line for the end box (card step 161 c), in the order printed;
+    // "ถาม: <line>" - todwg asks before writing over a DWG changed since (card step 161 b, exit 3)
     const QString verTag = tr8("รุ่น DWG: ");
     const QString noteTag = tr8("แจ้ง: ");
-    out->clear();
+    const QString askTag = tr8("ถาม: ");
+    if (out)
+        out->clear();
     if (version)
         version->clear();
     if (notes)
         notes->clear();
+    if (ask)
+        ask->clear();
+    if (whole)
+        *whole = log;
     for (const QString &line : log.split('\n')) {
-        if (line.startsWith(QStringLiteral("OUT: ")))
+        if (out && line.startsWith(QStringLiteral("OUT: ")))
             *out = line.mid(5).trimmed();
         else if (version && line.startsWith(verTag))
             *version = line.mid(verTag.size()).trimmed();
         else if (notes && line.startsWith(noteTag))
             *notes << line.mid(noteTag.size()).trimmed();
+        else if (ask && line.startsWith(askTag))
+            *ask = line.mid(askTag.size()).trimmed();
     }
 
-    if (timedOut || proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0 || out->isEmpty()
-        || !QFileInfo::exists(*out)) {
+    const bool failed = timedOut || proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0;
+    if (!out)  // a check: no box - the caller goes on as it did before there were checks
+        return !failed;
+    if (ask && !ask->isEmpty() && !timedOut && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 3)
+        return false;  // nothing written, the caller asks the user
+    if (failed || out->isEmpty() || !QFileInfo::exists(*out)) {
         const QString why = timedOut ? tr8("ทำงานนานเกิน %1 วินาที — หยุดแล้ว").arg(kTimeoutMs / 1000)
                           : proc.error() == QProcess::FailedToStart ? tr8("เรียก %1 ไม่ได้").arg(python)
                                                                      : tr8("แปลงไม่สำเร็จ (rc %1)").arg(proc.exitCode());
@@ -345,14 +371,29 @@ void LC_DwgOpen::openDwg(const QString &dwg)
     const QString expected = fromDwgDir() + QLatin1Char('/') + src.completeBaseName() + QStringLiteral(".dxf");
     const QFileInfo old(expected);
     if (old.exists()) {
-        QMessageBox box(QMessageBox::Question, name(),
-                        tr8("%1 เคยแปลงไว้แล้ว (%2)\n\nแปลงใหม่ ⇒ DXF เดิมถูกเก็บเป็น .bak-<เวลา> ข้างไฟล์ ไม่หาย")
-                            .arg(old.fileName(), old.lastModified().toString(QStringLiteral("yyyy-MM-dd HH:mm"))),
-                        QMessageBox::NoButton, win);
+        // card step 161 b (2026-12-16): does that DXF still go with this DWG? "changed" / "other" = a warning,
+        // "แปลงใหม่" the default; same / unknown / an older dwgtask.py / a failed check = as before
+        const QString stateTag = tr8("สถานะ: ");
+        QString whole, state;
+        QStringList notes;
+        if (runTask({QStringLiteral("check"), src.absoluteFilePath()}, name(),
+                    tr8("กำลังตรวจ %1 …").arg(src.fileName()), nullptr, nullptr, &notes, nullptr, &whole))
+            for (const QString &line : whole.split('\n'))
+                if (line.startsWith(stateTag))
+                    state = line.mid(stateTag.size()).trimmed();
+        const bool stale = state == QStringLiteral("changed") || state == QStringLiteral("other");
+        QString text = tr8("%1 เคยแปลงไว้แล้ว (%2)")
+                           .arg(old.fileName(),  // C digits: QDateTime::toString gave Thai ones here (12-16 shot)
+                                QLocale::c().toString(old.lastModified(), QStringLiteral("yyyy-MM-dd HH:mm")));
+        for (const QString &n : notes)
+            text += tr8("\n• ") + n;
+        text += tr8("\n\nแปลงใหม่ ⇒ DXF เดิมถูกเก็บเป็น .bak-<เวลา> ข้างไฟล์ ไม่หาย");
+        QMessageBox box(stale ? QMessageBox::Warning : QMessageBox::Question, name(), text, QMessageBox::NoButton,
+                        win);
         QPushButton *useOld = box.addButton(tr8("เปิดไฟล์ที่แปลงไว้"), QMessageBox::AcceptRole);
         QPushButton *redo = box.addButton(tr8("แปลงใหม่"), QMessageBox::DestructiveRole);
         box.addButton(QMessageBox::Cancel);
-        box.setDefaultButton(useOld);
+        box.setDefaultButton(stale ? redo : useOld);
         box.exec();
         if (box.clickedButton() == useOld) {
             QMetaObject::invokeMethod(win, "slotFileOpen", Qt::QueuedConnection, Q_ARG(QString, expected));
@@ -472,10 +513,29 @@ void LC_DwgOpen::saveAsDwg(const QString &presetTarget)
         settings.setValue(QStringLiteral("lastSaveDir"), QFileInfo(target).absolutePath());
     }
 
-    QString out, version;
+    QString out, version, ask;
     QStringList notes;
-    if (!runTask({QStringLiteral("todwg"), dxf, QFileInfo(target).absoluteFilePath()}, saveTitle(),
-                 tr8("กำลังบันทึก %1 เป็น DWG …").arg(QFileInfo(dxf).fileName()), &out, &version, &notes))
+    const QStringList args{QStringLiteral("todwg"), dxf, QFileInfo(target).absoluteFilePath()};
+    const QString busy = tr8("กำลังบันทึก %1 เป็น DWG …").arg(QFileInfo(dxf).fileName());
+    bool done = runTask(args, saveTitle(), busy, &out, &version, &notes, &ask);
+    if (!done && !ask.isEmpty()) {
+        // card step 161 b (2026-12-16): the DWG there changed after it was opened / last saved (edited in
+        // AutoCAD?) - todwg wrote nothing; writing over it is the user's call (the old one is kept as .bak-<time>)
+        if (test) {
+            if (win->statusBar())
+                win->statusBar()->showMessage(tr8("ถาม: ") + ask, 15000);
+            return;
+        }
+        QMessageBox box(QMessageBox::Warning, saveTitle(), ask, QMessageBox::NoButton, win);
+        QPushButton *over = box.addButton(tr8("บันทึกทับ (ของเดิมเก็บเป็น .bak)"), QMessageBox::DestructiveRole);
+        QPushButton *cancel = box.addButton(QMessageBox::Cancel);
+        box.setDefaultButton(cancel);
+        box.exec();
+        if (box.clickedButton() != over)
+            return;
+        done = runTask(args + QStringList{QStringLiteral("--overwrite")}, saveTitle(), busy, &out, &version, &notes);
+    }
+    if (!done)
         return;
     if (version.isEmpty())  // an older dwgtask.py without the line: a plain phrase, not a guessed version
         version = tr8("รุ่นตามที่ dwgtask.py เลือก");
