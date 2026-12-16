@@ -21,6 +21,9 @@
 //          version dwgtask.py picks and prints as "รุ่น DWG: …" (the source DWG's when the side file knows it, else
 //          AutoCAD 2000); the boxes show that line. Until 2026-12-11 they said "AutoCAD 2000" whatever was written
 //          (card librecad-factory-drawings step 149).
+//          The end box lists every "แจ้ง: <line>" todwg prints (card step 161 c, 2026-12-16): the side file used or
+//          why none, the writer, what did not come back (edited entities, dimensions left in pieces, links) - a
+//          line starting "⚠" makes it a warning box. What those lines say is dwgtask.py's / lcside.py's to change.
 //          Until 2026-10-25 both went through `ruby -S rake`; Smart App Control then blocked scoop's ruby
 //          (event 3077 on x64-ucrt-ruby400.dll) and both buttons died - user chose to call Python directly.
 //          rake dwg / todwg still exist and call the same dwgtask.py.
@@ -236,7 +239,7 @@ void LC_DwgOpen::install()
 }
 
 bool LC_DwgOpen::runTask(const QStringList &args, const QString &title, const QString &busy, QString *out,
-                         QString *version)
+                         QString *version, QStringList *notes)
 {
     QMainWindow *win = mainWindow();
     const QString python = findPython();
@@ -286,16 +289,22 @@ bool LC_DwgOpen::runTask(const QStringList &args, const QString &title, const QS
     dlg.close();
 
     const QString log = QString::fromUtf8(proc.readAll()).replace(QStringLiteral("\r"), QString());
-    // "รุ่น DWG: AutoCAD 2018 (เท่าต้นฉบับ)" - todwg's version line (dwgtask.py todwg), empty when it is not there
+    // "รุ่น DWG: AutoCAD 2018 (เท่าต้นฉบับ)" - todwg's version line (dwgtask.py todwg), empty when it is not there;
+    // "แจ้ง: <line>" - a line for the end box (card step 161 c), in the order printed
     const QString verTag = tr8("รุ่น DWG: ");
+    const QString noteTag = tr8("แจ้ง: ");
     out->clear();
     if (version)
         version->clear();
+    if (notes)
+        notes->clear();
     for (const QString &line : log.split('\n')) {
         if (line.startsWith(QStringLiteral("OUT: ")))
             *out = line.mid(5).trimmed();
         else if (version && line.startsWith(verTag))
             *version = line.mid(verTag.size()).trimmed();
+        else if (notes && line.startsWith(noteTag))
+            *notes << line.mid(noteTag.size()).trimmed();
     }
 
     if (timedOut || proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0 || out->isEmpty()
@@ -464,16 +473,28 @@ void LC_DwgOpen::saveAsDwg(const QString &presetTarget)
     }
 
     QString out, version;
+    QStringList notes;
     if (!runTask({QStringLiteral("todwg"), dxf, QFileInfo(target).absoluteFilePath()}, saveTitle(),
-                 tr8("กำลังบันทึก %1 เป็น DWG …").arg(QFileInfo(dxf).fileName()), &out, &version))
+                 tr8("กำลังบันทึก %1 เป็น DWG …").arg(QFileInfo(dxf).fileName()), &out, &version, &notes))
         return;
     if (version.isEmpty())  // an older dwgtask.py without the line: a plain phrase, not a guessed version
         version = tr8("รุ่นตามที่ dwgtask.py เลือก");
     if (win->statusBar())
         win->statusBar()->showMessage(tr8("บันทึก DWG แล้ว · %1: %2").arg(version, QDir::toNativeSeparators(out)), 15000);
-    if (!test)
-        QMessageBox::information(win, saveTitle(),
-                                 tr8("บันทึกแล้ว: %1\n\nแบบ %2 · ทำจาก %3\n"
-                                     "ถ้ามี DWG ชื่อนี้อยู่ก่อน ไฟล์เดิมถูกเก็บเป็น .bak-<เวลา> ข้างไฟล์")
-                                     .arg(QDir::toNativeSeparators(out), version, QDir::toNativeSeparators(dxf)));
+    if (test)
+        return;
+    // the "แจ้ง:" lines (card step 161 c): one bullet each; one starting "⚠" (something did not come back) = a warning
+    QString text = tr8("บันทึกแล้ว: %1\n\nแบบ %2 · ทำจาก %3")
+                       .arg(QDir::toNativeSeparators(out), version, QDir::toNativeSeparators(dxf));
+    bool lost = false;
+    for (const QString &n : notes) {
+        text += tr8("\n• ") + n;
+        lost = lost || n.startsWith(QChar(0x26A0));
+    }
+    text += (notes.isEmpty() ? QStringLiteral("\n") : QStringLiteral("\n\n"))
+            + tr8("ถ้ามี DWG ชื่อนี้อยู่ก่อน ไฟล์เดิมถูกเก็บเป็น .bak-<เวลา> ข้างไฟล์");
+    if (lost)
+        QMessageBox::warning(win, saveTitle(), text);
+    else
+        QMessageBox::information(win, saveTitle(), text);
 }

@@ -39,7 +39,7 @@ private:
     void saveAsDwg(const QString &presetTarget);
     QString activeDxfPath(QMdiSubWindow *sub);
     bool runTask(const QStringList &args, const QString &title, const QString &busy, QString *out,
-                 QString *version = nullptr);
+                 QString *version = nullptr, QStringList *notes = nullptr);
     static QString saveTitle();
     QMainWindow *mainWindow() const;
     bool installed = false;
