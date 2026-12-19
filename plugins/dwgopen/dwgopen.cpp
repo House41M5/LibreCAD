@@ -37,6 +37,9 @@
 //          that one. An older dwgtask.py ignores --own and names <name>.dxf, as the plugin did. "บันทึกเป็น DWG…"
 //          starts its save box at the DWG the drawing came from (`dwgtask.py source <dxf>`), not at the last folder
 //          saved to with the DXF's name - a DXF from B saved last to A went over A's DWG of that name.
+//          Card step 161 h (2026-12-19): the boxes' Thai buttons had their text up to the edges
+//          ("เปิดไฟล์ที่แปลงไว้", "แปลงจากไฟล์ที่บันทึกไว้"): Qt sizes a button to the text width it measures + 11 px,
+//          and measures Thai short of what it draws - roomyButtons() (numbers there).
 //          Until 2026-10-25 both went through `ruby -S rake`; Smart App Control then blocked scoop's ruby
 //          (event 3077 on x64-ucrt-ruby400.dll) and both buttons died - user chose to call Python directly.
 //          rake dwg / todwg still exist and call the same dwgtask.py.
@@ -68,6 +71,7 @@
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QInputDialog>
 #include <QLocale>
 #include <QMainWindow>
@@ -93,6 +97,20 @@ namespace {
 const int kTimeoutMs = 600 * 1000;  // dwgtask.py's guard.py stops LibreDWG at 300 s; the python steps take seconds
 
 QString tr8(const char *s) { return QString::fromUtf8(s); }
+
+// Card step 161 h: a box button as wide as its text + a text height a side, when Qt made it narrower. Measured on
+// a hidden desktop at 150 % ("MS Shell Dlg 2" 8 pt): Qt's width of the Thai texts 118 / 159 / 171 / 215 px, drawn
+// 133 / 181 / 191 / 235 - short by 15 / 22 / 20 / 20, never more than a pixel a character (18 / 23 / 23 / 32);
+// "Cancel" 46 vs 48. Its button was 11 px wider than that width: 5-8 px between the Thai text and the edges
+void roomyButtons(QMessageBox &box)
+{
+    for (QAbstractButton *b : box.buttons()) {
+        const QFontMetrics fm(b->font());
+        const int need = fm.horizontalAdvance(b->text()) + b->text().size() + 2 * fm.height();
+        if (b->sizeHint().width() < need)
+            b->setMinimumWidth(need);
+    }
+}
 
 // LibreCAD's own icon with a red "DWG" band.
 QIcon dwgIcon(const QIcon &base)
@@ -410,6 +428,7 @@ void LC_DwgOpen::openDwg(const QString &dwg)
         QPushButton *redo = box.addButton(tr8("แปลงใหม่"), QMessageBox::DestructiveRole);
         box.addButton(QMessageBox::Cancel);
         box.setDefaultButton(stale ? redo : useOld);
+        roomyButtons(box);
         box.exec();
         if (box.clickedButton() == useOld) {
             QMetaObject::invokeMethod(win, "slotFileOpen", Qt::QueuedConnection, Q_ARG(QString, made));
@@ -489,6 +508,7 @@ void LC_DwgOpen::saveAsDwg(const QString &presetTarget)
             QPushButton *asSaved = box.addButton(tr8("แปลงจากไฟล์ที่บันทึกไว้"), QMessageBox::ActionRole);
             box.addButton(QMessageBox::Cancel);
             box.setDefaultButton(saveFirst);
+            roomyButtons(box);
             box.exec();
             if (box.clickedButton() == saveFirst) {
                 if (saveAct)
@@ -557,6 +577,7 @@ void LC_DwgOpen::saveAsDwg(const QString &presetTarget)
         QPushButton *over = box.addButton(tr8("บันทึกทับ (ของเดิมเก็บเป็น .bak)"), QMessageBox::DestructiveRole);
         QPushButton *cancel = box.addButton(QMessageBox::Cancel);
         box.setDefaultButton(cancel);
+        roomyButtons(box);
         box.exec();
         if (box.clickedButton() != over)
             return;
