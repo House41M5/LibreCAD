@@ -31,6 +31,12 @@
 //          wrote over the edit. todwg over a DWG changed since prints "ถาม: <line>" and exits 3, nothing
 //          written: the user is asked, "บันทึกทับ" runs it again with --overwrite. An older dwgtask.py / a
 //          failed check = the boxes as before.
+//          Card step 161 g (2026-12-19): dwgtask.py names the DXF - <name>.dxf, or <name> (<folder>).dxf when that
+//          one is another DWG's (two DWGs of one name in two folders shared one DXF) - so the check is asked every
+//          time, with --own: its "DXF: <path>" is this DWG's DXF ("none" = not made yet: convert), the box opens
+//          that one. An older dwgtask.py ignores --own and names <name>.dxf, as the plugin did. "บันทึกเป็น DWG…"
+//          starts its save box at the DWG the drawing came from (`dwgtask.py source <dxf>`), not at the last folder
+//          saved to with the DXF's name - a DXF from B saved last to A went over A's DWG of that name.
 //          Until 2026-10-25 both went through `ruby -S rake`; Smart App Control then blocked scoop's ruby
 //          (event 3077 on x64-ucrt-ruby400.dll) and both buttons died - user chose to call Python directly.
 //          rake dwg / todwg still exist and call the same dwgtask.py.
@@ -366,21 +372,31 @@ void LC_DwgOpen::openDwg(const QString &dwg)
         return;
     }
 
-    // Same place as DWG_OUT in ~/dxf-tools/dwgtask.py; only used to ask first - the DXF opened is the task's OUT line.
+    // Same place as DWG_OUT in ~/dxf-tools/dwgtask.py: <name>.dxf there is what an older dwgtask.py makes (no --own).
     // Until 2026-11-01 this was Documents/LibreCAD/from-dwg even with DWGTASK_OUT set (Lenovo: never asked, always redid).
     const QString expected = fromDwgDir() + QLatin1Char('/') + src.completeBaseName() + QStringLiteral(".dxf");
-    const QFileInfo old(expected);
-    if (old.exists()) {
-        // card step 161 b (2026-12-16): does that DXF still go with this DWG? "changed" / "other" = a warning,
-        // "แปลงใหม่" the default; same / unknown / an older dwgtask.py / a failed check = as before
-        const QString stateTag = tr8("สถานะ: ");
-        QString whole, state;
-        QStringList notes;
-        if (runTask({QStringLiteral("check"), src.absoluteFilePath()}, name(),
-                    tr8("กำลังตรวจ %1 …").arg(src.fileName()), nullptr, nullptr, &notes, nullptr, &whole))
-            for (const QString &line : whole.split('\n'))
-                if (line.startsWith(stateTag))
-                    state = line.mid(stateTag.size()).trimmed();
+    // card step 161 b (2026-12-16): does this DWG's DXF still go with it? "changed" / "other" = a warning, "แปลงใหม่"
+    // the default; same / unknown = as before. Card step 161 g (2026-12-19): which DXF is this DWG's is dwgtask.py's
+    // ("DXF: <path>" of check --own; "none" = not made yet) - asked every time, not only when <name>.dxf is there.
+    // An older dwgtask.py (it ignores --own) / a failed check = <name>.dxf, as before.
+    const QString stateTag = tr8("สถานะ: ");
+    const QString dxfTag = QStringLiteral("DXF: ");
+    QString whole, state, made;
+    QStringList notes;
+    if (runTask({QStringLiteral("check"), src.absoluteFilePath(), QStringLiteral("--own")}, name(),
+                tr8("กำลังตรวจ %1 …").arg(src.fileName()), nullptr, nullptr, &notes, nullptr, &whole))
+        for (const QString &line : whole.split('\n')) {
+            if (line.startsWith(stateTag))
+                state = line.mid(stateTag.size()).trimmed();
+            else if (line.startsWith(dxfTag))
+                made = line.mid(dxfTag.size()).trimmed();
+        }
+    if (state.isEmpty() || (state != QStringLiteral("none") && made.isEmpty()))
+        made = expected;
+    else if (state == QStringLiteral("none"))
+        made.clear();
+    const QFileInfo old(made);
+    if (!made.isEmpty() && old.exists()) {
         const bool stale = state == QStringLiteral("changed") || state == QStringLiteral("other");
         QString text = tr8("%1 เคยแปลงไว้แล้ว (%2)")
                            .arg(old.fileName(),  // C digits: QDateTime::toString gave Thai ones here (12-16 shot)
@@ -396,7 +412,7 @@ void LC_DwgOpen::openDwg(const QString &dwg)
         box.setDefaultButton(stale ? redo : useOld);
         box.exec();
         if (box.clickedButton() == useOld) {
-            QMetaObject::invokeMethod(win, "slotFileOpen", Qt::QueuedConnection, Q_ARG(QString, expected));
+            QMetaObject::invokeMethod(win, "slotFileOpen", Qt::QueuedConnection, Q_ARG(QString, made));
             return;
         }
         if (box.clickedButton() != redo)
@@ -495,17 +511,28 @@ void LC_DwgOpen::saveAsDwg(const QString &presetTarget)
     if (dxf.isEmpty())
         return;
 
-    // 3. where to write
+    // 3. where to write: card step 161 g (2026-12-19) - the DWG the drawing came from (`dwgtask.py source <dxf>`, its
+    //    side file's "source"; writing over it has todwg's question when it changed since). None known (a DXF from
+    //    elsewhere / an older dwgtask.py) = the last folder saved to + the DXF's name, as before - which, for a DXF
+    //    from B saved last to A, went over A's DWG of that name (and <name> (<folder>).dxf is not the DWG's name).
     QString target = presetTarget;
     if (!test) {
         QSettings settings(QStringLiteral("LibreCAD"), QStringLiteral("dwgopen"));
-        QString dir = settings.value(QStringLiteral("lastSaveDir")).toString();
-        if (dir.isEmpty() || !QFileInfo(dir).isDir())
-            dir = QFileInfo(dxf).absolutePath();
-        target = QFileDialog::getSaveFileName(win, saveTitle(),
-                                              dir + QStringLiteral("/") + QFileInfo(dxf).completeBaseName()
-                                                  + QStringLiteral(".dwg"),
-                                              tr8("DWG (*.dwg)"));
+        const QString srcTag = tr8("ต้นฉบับ: ");
+        QString start, whole;
+        if (runTask({QStringLiteral("source"), dxf}, saveTitle(),
+                    tr8("กำลังหา DWG ต้นฉบับของ %1 …").arg(QFileInfo(dxf).fileName()), nullptr, nullptr, nullptr,
+                    nullptr, &whole))
+            for (const QString &line : whole.split('\n'))
+                if (line.startsWith(srcTag))
+                    start = QDir::fromNativeSeparators(line.mid(srcTag.size()).trimmed());
+        if (start.isEmpty()) {
+            QString dir = settings.value(QStringLiteral("lastSaveDir")).toString();
+            if (dir.isEmpty() || !QFileInfo(dir).isDir())
+                dir = QFileInfo(dxf).absolutePath();
+            start = dir + QStringLiteral("/") + QFileInfo(dxf).completeBaseName() + QStringLiteral(".dwg");
+        }
+        target = QFileDialog::getSaveFileName(win, saveTitle(), start, tr8("DWG (*.dwg)"));
         if (target.isEmpty())
             return;
         if (!target.endsWith(QStringLiteral(".dwg"), Qt::CaseInsensitive))
