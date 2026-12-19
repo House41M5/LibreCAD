@@ -40,6 +40,9 @@
 //          Card step 161 h (2026-12-19): the boxes' Thai buttons had their text up to the edges
 //          ("เปิดไฟล์ที่แปลงไว้", "แปลงจากไฟล์ที่บันทึกไว้"): Qt sizes a button to the text width it measures + 11 px,
 //          and measures Thai short of what it draws - roomyButtons() (numbers there).
+//          Card step 162 a (2026-12-19): dwgtask.py dwg reads with ODA when LibreDWG cannot (an R12 DWG: READ ERROR
+//          0x101) and says so in a "แจ้ง:" line - "เปิด DWG…" shows dwg's "แจ้ง:" lines in a box once the drawing
+//          is open (a usual open prints none: no box).
 //          Until 2026-10-25 both went through `ruby -S rake`; Smart App Control then blocked scoop's ruby
 //          (event 3077 on x64-ucrt-ruby400.dll) and both buttons died - user chose to call Python directly.
 //          rake dwg / todwg still exist and call the same dwgtask.py.
@@ -439,12 +442,32 @@ void LC_DwgOpen::openDwg(const QString &dwg)
     }
 
     QString out;
+    QStringList openNotes;
     if (!runTask({QStringLiteral("dwg"), src.absoluteFilePath()}, name(),
-                 tr8("กำลังแปลง %1 …\n(ไฟล์ใหญ่ใช้ราว 15 วินาที)").arg(src.fileName()), &out))
+                 tr8("กำลังแปลง %1 …\n(ไฟล์ใหญ่ใช้ราว 15 วินาที)").arg(src.fileName()), &out, nullptr, &openNotes))
         return;
     if (win && win->statusBar())
         win->statusBar()->showMessage(tr8("แปลงจาก DWG แล้ว: %1").arg(QDir::toNativeSeparators(out)), 10000);
     QMetaObject::invokeMethod(win, "slotFileOpen", Qt::QueuedConnection, Q_ARG(QString, out));
+    // card step 162 a: dwg's "แจ้ง:" lines (ODA read the DWG, LibreDWG could not) - one bullet each, "⚠" = a
+    // warning; queued after slotFileOpen, so the box comes once the drawing is open
+    if (openNotes.isEmpty())
+        return;
+    QString text = tr8("เปิดแล้ว: %1").arg(QDir::toNativeSeparators(out));
+    bool warn = false;
+    for (const QString &n : openNotes) {
+        text += tr8("\n• ") + n;
+        warn = warn || n.startsWith(QChar(0x26A0));
+    }
+    QMetaObject::invokeMethod(
+        this,
+        [win, title = name(), text, warn] {
+            if (warn)
+                QMessageBox::warning(win, title, text);
+            else
+                QMessageBox::information(win, title, text);
+        },
+        Qt::QueuedConnection);
 }
 
 QString LC_DwgOpen::activeDxfPath(QMdiSubWindow *sub)
