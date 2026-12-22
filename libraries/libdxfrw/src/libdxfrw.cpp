@@ -109,6 +109,10 @@ bool dxfRW::read(DRW_Interface *interface_, bool ext){
 bool dxfRW::write(DRW_Interface *interface_, DRW::Version ver, bool bin){
     bool isOk = false;
     std::ofstream filestr;
+    // $HANDSEED, the next free handle, is in the header but known only once the last handle is given: the file goes
+    // to memory first and its header gets the number at the end. It was 20000 whatever the drawing had - over 0x20000
+    // handles, a program adding to the DXF could take a handle already in use.
+    std::stringstream mem(std::ios_base::in | std::ios_base::out | std::ios_base::binary);
     version = ver;
     binFile = bin;
     iface = interface_;
@@ -116,11 +120,11 @@ bool dxfRW::write(DRW_Interface *interface_, DRW::Version ver, bool bin){
         filestr.open (fileName.c_str(), std::ios_base::out | std::ios::binary | std::ios::trunc);
         //write sentinel
         filestr << "AutoCAD Binary DXF\r\n" << (char)26 << '\0';
-        writer = new dxfWriterBinary(&filestr);
+        writer = new dxfWriterBinary(&mem);
         DRW_DBG("dxfRW::read binary file\n");
     } else {
         filestr.open (fileName.c_str(), std::ios_base::out | std::ios::trunc);
-        writer = new dxfWriterAscii(&filestr);
+        writer = new dxfWriterAscii(&mem);
         std::string comm = std::string("dxfrw ") + std::string(DRW_VERSION);
         writer->writeString(999, comm);
     }
@@ -129,7 +133,18 @@ bool dxfRW::write(DRW_Interface *interface_, DRW::Version ver, bool bin){
     writer->writeString(0, "SECTION");
     entCount =FIRSTHANDLE;
     ltStyles.clear();
+    const std::streamoff headerAt = mem.tellp();
     header.write(writer, version);
+    // where DRW_Header::write put its "20000" for $HANDSEED: code 5 just after the name (ASCII "\n  5\n", binary
+    // "\0" + 2 bytes of code)
+    std::streamoff seedAt = -1;
+    {
+        const std::string head = mem.str();
+        const std::string::size_type name = head.find("$HANDSEED", static_cast<std::string::size_type>(headerAt));
+        const std::string::size_type value = name == std::string::npos ? name : head.find("20000", name + 9);
+        if (value != std::string::npos && value - name <= 16)
+            seedAt = static_cast<std::streamoff>(value);
+    }
     writer->writeString(0, "ENDSEC");
     if (ver > DRW::AC1009) {
         writer->writeString(0, "SECTION");
@@ -157,6 +172,17 @@ bool dxfRW::write(DRW_Interface *interface_, DRW::Version ver, bool bin){
         writer->writeString(0, "ENDSEC");
     }
     writer->writeString(0, "EOF");
+    // one past the last handle given, never under the 20000 written before: a drawing with fewer handles is saved as
+    // it always was
+    mem.seekg(0);
+    if (seedAt >= 0) {
+        std::string upTo(static_cast<std::string::size_type>(seedAt), '\0');
+        mem.read(&upTo[0], seedAt);
+        filestr.write(upTo.data(), seedAt);
+        filestr << toHexStr(std::max(entCount + 1, 0x20000));
+        mem.seekg(seedAt + 5);
+    }
+    filestr << mem.rdbuf();
     filestr.flush();
     filestr.close();
     isOk = true;

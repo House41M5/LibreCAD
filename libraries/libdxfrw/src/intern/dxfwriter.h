@@ -17,7 +17,7 @@
 
 class dxfWriter {
 public:
-    dxfWriter(std::ofstream *stream){filestr = stream; /*count =0;*/}
+    dxfWriter(std::ostream *stream){filestr = stream; /*count =0;*/}
     virtual ~dxfWriter() = default;
     virtual bool writeString(int code, std::string text) = 0;
     bool writeUtf8String(int code, std::string text);
@@ -32,14 +32,14 @@ public:
     void setCodePage(const std::string &c){encoder.setCodePage(c, true);}
     std::string getCodePage(){return encoder.getCodePage();}
 protected:
-    std::ofstream *filestr = nullptr;
+    std::ostream *filestr = nullptr;
 private:
     DRW_TextCodec encoder;
 };
 
 class dxfWriterBinary : public dxfWriter {
 public:
-    dxfWriterBinary(std::ofstream *stream):dxfWriter(stream){}
+    dxfWriterBinary(std::ostream *stream):dxfWriter(stream){}
     bool writeString(int code, std::string text) override;
     bool writeInt16(int code, int data) override;
     bool writeInt32(int code, int data) override;
@@ -50,7 +50,7 @@ public:
 
 class dxfWriterAscii : public dxfWriter {
 public:
-    dxfWriterAscii(std::ofstream *stream);
+    dxfWriterAscii(std::ostream *stream);
     bool writeString(int code, std::string text) override;
     bool writeInt16(int code, int data) override;
     bool writeInt32(int code, int data) override;
