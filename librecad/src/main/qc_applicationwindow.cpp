@@ -2542,8 +2542,15 @@ void QC_ApplicationWindow::
 			doArrangeWindows(RS2::CurrentMode);
 
 		RS_SETTINGS->beginGroup("/CADPreferences");
-		if (RS_SETTINGS->readNumEntry("/AutoZoomDrawing"))
+		if (RS_SETTINGS->readNumEntry("/AutoZoomDrawing")) {
+			// zoomAuto keeps the view (RS_GraphicView::saveView), and keeping a view marks the drawing modified -
+			// the view goes to VPORT *Active - so every drawing just opened showed "*" and asked to be saved,
+			// untouched. A zoom of the user's still does; this one is part of opening. kai fork 2026-12-23.
+			const bool wasModified = graphic != nullptr && graphic->isModified();
 			w->getGraphicView()->zoomAuto(false);
+			if (graphic != nullptr && !wasModified)
+				graphic->setModified(false);
+		}
 		RS_SETTINGS->endGroup();
 
         if (settings.value("Appearance/DraftMode", 0).toBool())
