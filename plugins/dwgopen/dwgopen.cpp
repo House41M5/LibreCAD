@@ -43,6 +43,8 @@
 //          Card step 162 a (2026-12-19): dwgtask.py dwg reads with ODA when LibreDWG cannot (an R12 DWG: READ ERROR
 //          0x101) and says so in a "แจ้ง:" line - "เปิด DWG…" shows dwg's "แจ้ง:" lines in a box once the drawing
 //          is open (a usual open prints none: no box).
+//          Card step 160 item 5 b (2026-12-24): Qt wraps a box's text at spaces only, so a long path ran past the
+//          box's right edge (a hidden desktop shot of the open box) - boxPath() breaks each path shown in a box.
 //          Until 2026-10-25 both went through `ruby -S rake`; Smart App Control then blocked scoop's ruby
 //          (event 3077 on x64-ucrt-ruby400.dll) and both buttons died - user chose to call Python directly.
 //          rake dwg / todwg still exist and call the same dwgtask.py.
@@ -59,7 +61,8 @@
 //          "python" on PATH can be the Microsoft Store stub in WindowsApps (opens the Store, converts nothing) -
 //          findPython skips it; PYTHON=<python.exe> in the environment overrides the search.
 //          Test hooks (environment, read once at start-up): LC_DWGOPEN_FILE=<dwg> opens that DWG;
-//          LC_DWGSAVE_TARGET=<dwg> saves the drawing opened on the command line as that DWG without any dialog.
+//          LC_DWGSAVE_TARGET=<dwg> saves the drawing opened on the command line as that DWG without any dialog
+//          (status bar only); with LC_DWGSAVE_BOX=1 too the end box shows as well, for a run to see it.
 //          QProcess from a GUI process starts children with CREATE_NO_WINDOW, so no console flashes.
 //          name() is the plugin's name ("เปิด DWG"); boxes on the save path take saveTitle() instead - until
 //          2026-11-18 they all said "เปิด DWG" (seen on Lenovo 11-15 18:30, card librecad-factory-drawings step 44).
@@ -75,7 +78,9 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFontMetrics>
+#include <QGuiApplication>
 #include <QInputDialog>
+#include <QLabel>
 #include <QLocale>
 #include <QMainWindow>
 #include <QMdiArea>
@@ -87,6 +92,7 @@
 #include <QProcess>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QScreen>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStatusBar>
@@ -113,6 +119,33 @@ void roomyButtons(QMessageBox &box)
         if (b->sizeHint().width() < need)
             b->setMinimumWidth(need);
     }
+}
+
+// Card step 160 item 5 b (2026-12-24): lead + path, the path broken after a "\" so that no line is wider than the
+// width Qt wraps a box's other text to (QMessageBox's soft limit, qmessagebox.cpp updateSize: half the screen, at
+// most 500 px) - Qt breaks only at spaces, and a path past its hard limit (at most 1000 px) was cut at the box's
+// edge. A new line, not an invisible break character: a path copied out of the box (Ctrl+C) keeps its characters.
+// Measured with the font of a QMessageBox's own label; a piece wider than the width by itself stays whole.
+QString boxPath(const QString &lead, const QString &path)
+{
+    QMessageBox probe;
+    const QLabel *label = probe.findChild<QLabel *>(QStringLiteral("qt_msgbox_label"));
+    const QFontMetrics fm = label ? label->fontMetrics() : probe.fontMetrics();
+    const QScreen *screen = QGuiApplication::primaryScreen();
+    const int width = qMin(screen ? screen->availableGeometry().width() / 2 : 500, 500);
+    const QStringList parts = QDir::toNativeSeparators(path).split(QLatin1Char('\\'));
+    QString out = lead, line;
+    int room = width - fm.horizontalAdvance(lead.section(QLatin1Char('\n'), -1));
+    for (int i = 0; i < parts.size(); ++i) {
+        const QString piece = parts[i] + (i + 1 < parts.size() ? QStringLiteral("\\") : QString());
+        if (!line.isEmpty() && fm.horizontalAdvance(line + piece) > room) {
+            out += line + QLatin1Char('\n');
+            line.clear();
+            room = width;
+        }
+        line += piece;
+    }
+    return out + line;
 }
 
 // LibreCAD's own icon with a red "DWG" band.
@@ -284,7 +317,7 @@ bool LC_DwgOpen::runTask(const QStringList &args, const QString &title, const QS
         if (!out)  // a check: the job itself says it
             return false;
         QMessageBox::warning(win, title,
-                             tr8("ต้องมี Python (python.org) ที่ลง ezdxf แล้ว และ %1").arg(QDir::toNativeSeparators(script)));
+                             boxPath(tr8("ต้องมี Python (python.org) ที่ลง ezdxf แล้ว และ "), script));
         return false;
     }
 
@@ -292,6 +325,7 @@ bool LC_DwgOpen::runTask(const QStringList &args, const QString &title, const QS
     QProcessEnvironment pe = QProcessEnvironment::systemEnvironment();
     pe.remove(QStringLiteral("LC_DWGOPEN_FILE"));
     pe.remove(QStringLiteral("LC_DWGSAVE_TARGET"));
+    pe.remove(QStringLiteral("LC_DWGSAVE_BOX"));
     proc.setProcessEnvironment(pe);
     proc.setWorkingDirectory(tools);
     proc.setProcessChannelMode(QProcess::MergedChannels);
@@ -389,7 +423,7 @@ void LC_DwgOpen::openDwg(const QString &dwg)
     QMainWindow *win = mainWindow();
     const QFileInfo src(dwg);
     if (!src.isFile()) {
-        QMessageBox::warning(win, name(), tr8("ไม่พบไฟล์\n%1").arg(QDir::toNativeSeparators(dwg)));
+        QMessageBox::warning(win, name(), boxPath(tr8("ไม่พบไฟล์\n"), dwg));
         return;
     }
 
@@ -453,7 +487,7 @@ void LC_DwgOpen::openDwg(const QString &dwg)
     // warning; queued after slotFileOpen, so the box comes once the drawing is open
     if (openNotes.isEmpty())
         return;
-    QString text = tr8("เปิดแล้ว: %1").arg(QDir::toNativeSeparators(out));
+    QString text = boxPath(tr8("เปิดแล้ว: "), out);
     bool warn = false;
     for (const QString &n : openNotes) {
         text += tr8("\n• ") + n;
@@ -612,11 +646,10 @@ void LC_DwgOpen::saveAsDwg(const QString &presetTarget)
         version = tr8("รุ่นตามที่ dwgtask.py เลือก");
     if (win->statusBar())
         win->statusBar()->showMessage(tr8("บันทึก DWG แล้ว · %1: %2").arg(version, QDir::toNativeSeparators(out)), 15000);
-    if (test)
+    if (test && qEnvironmentVariable("LC_DWGSAVE_BOX") != QStringLiteral("1"))
         return;
     // the "แจ้ง:" lines (card step 161 c): one bullet each; one starting "⚠" (something did not come back) = a warning
-    QString text = tr8("บันทึกแล้ว: %1\n\nแบบ %2 · ทำจาก %3")
-                       .arg(QDir::toNativeSeparators(out), version, QDir::toNativeSeparators(dxf));
+    QString text = boxPath(boxPath(tr8("บันทึกแล้ว: "), out) + tr8("\n\nแบบ %1 · ทำจาก ").arg(version), dxf);
     bool lost = false;
     for (const QString &n : notes) {
         text += tr8("\n• ") + n;
