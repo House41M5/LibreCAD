@@ -209,7 +209,9 @@ void RS_Insert::update() {
                     if (l != nullptr  && ne->getLayer()->getName() == "0")
                     ne->setLayer(getLayer());
                     ne->setParent(this);
-                    ne->setVisible(getFlag(RS2::FlagVisible));
+                    // an entity its block hides (DXF 60 = 1: the states a dynamic block does not show)
+                    // stays hidden, as AutoCAD draws the block
+                    ne->setVisible(getFlag(RS2::FlagVisible) && e->getFlag(RS2::FlagVisible));
 
 //                                RS_DEBUG->print("RS_Insert::update: transforming entity");
 

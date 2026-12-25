@@ -3646,7 +3646,9 @@ bool RS_Modification::explode(const bool remove /*= true*/)
                 for (RS_Entity* e2 = ec->firstEntity(rl); e2;
                         e2 = ec->nextEntity(rl)) {
 
-                    if (e2) {
+                    // what the block hides goes with the insert, as in AutoCAD: left in the drawing
+                    // it could be neither seen nor selected
+                    if (e2 && (ec->rtti() != RS2::EntityInsert || e2->getFlag(RS2::FlagVisible))) {
                         RS_Entity* clone = e2->clone();
                         clone->setSelected(false);
                         clone->reparent(m_container);
