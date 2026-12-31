@@ -45,6 +45,7 @@
 #include "qg_dlginitial.h"
 
 #include "lc_application.h"
+#include "lc_dialogfit.h"
 #include "qc_applicationwindow.h"
 #include "rs_debug.h"
 #include "lc_crashhandler.h"
@@ -291,6 +292,9 @@ int main(int argc, char** argv)
 
     RS_SYSTEM->loadTranslation(lang, langCmd);
     RS_DEBUG->print("main: loading translation: OK");
+
+    LC_DialogFit dialogFit;
+    app.installEventFilter(&dialogFit);
 
     RS_DEBUG->print("main: creating main window..");
     QC_ApplicationWindow& appWin = *QC_ApplicationWindow::getAppWindow();
