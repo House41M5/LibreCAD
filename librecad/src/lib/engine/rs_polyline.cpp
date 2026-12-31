@@ -35,6 +35,7 @@
 
 #include "rs_polyline.h"
 
+#include "lc_polylineoffset.h"
 #include "rs_arc.h"
 #include "rs_debug.h"
 #include "rs_graphicview.h"
@@ -73,18 +74,6 @@ std::vector<RS_Vector> widthSegmentPoints(const RS_Entity* e, double pxPerUnit) 
     return pts;
 }
 
-// RS_Polyline::offset (kai fork, card librecad-factory-drawings step 181): one segment moved sideways, and where it
-// starts and ends once it is joined to its neighbours
-struct OffsetSegment {
-    size_t source;                    // the segment it was made from
-    std::unique_ptr<RS_Entity> moved; // nullptr: an arc whose radius is used up
-    double turn = 0.;                 // line: 0, arc: 1 counterclockwise, -1 clockwise
-    double size = 0.;                 // length of the moved line, angle of the arc
-    double usedUp = 0.;               // moved == nullptr: at which part of the distance the radius was used up
-    RS_Vector from, to;
-    bool open = false;                // does not meet the next one: a line goes there
-};
-
 RS_Vector unitDirection(const RS_Entity& line) {
     const RS_Vector v = line.getEndpoint() - line.getStartpoint();
     return v / v.magnitude();
@@ -92,47 +81,6 @@ RS_Vector unitDirection(const RS_Entity& line) {
 
 double cross(const RS_Vector& a, const RS_Vector& b) {
     return a.x * b.y - a.y * b.x;
-}
-
-/** size between from and to; 0 or less: the neighbours meet before the segment starts */
-double joinedSize(const OffsetSegment& s) {
-    if (s.turn == 0.)
-        return RS_Vector::dotP(s.to - s.from, unitDirection(*s.moved));
-    const RS_Vector center = s.moved->getCenter();
-    const auto angle = [&](const RS_Vector& a, const RS_Vector& b) {
-        return s.turn * std::remainder(center.angleTo(b) - center.angleTo(a), 2. * M_PI);
-    };
-    return s.size + angle(s.moved->getEndpoint(), s.to) - angle(s.moved->getStartpoint(), s.from);
-}
-
-/** lets a end and b start where they meet; false: they do not, both keep their ends */
-bool joinOffset(OffsetSegment& a, OffsetSegment& b, double distance) {
-    a.open = false;
-    if (!a.moved || !b.moved)
-        return true; // the one without a radius goes before the result is made
-    a.to = a.moved->getEndpoint();
-    b.from = b.moved->getStartpoint();
-    const RS_Vector middle = (a.to + b.from) * 0.5;
-    const double gap = a.to.distanceTo(b.from);
-    const bool lines = a.turn == 0. && b.turn == 0.;
-    bool meet = gap <= (lines ? 1e-6 : 1e-3) * distance; // tangent: an intersection would be ill-defined
-    RS_Vector at = middle;
-    if (!meet) {
-        const RS_VectorSolutions all = RS_Information::getIntersection(a.moved.get(), b.moved.get());
-        if (all.hasValid()) {
-            at = all.getClosest(middle);
-            meet = at.valid && at.distanceTo(middle) <= gap + (lines ? 100. : 10.) * distance;
-        }
-    }
-    if (!meet && lines) { // one behind the other on the same line
-        const RS_Vector u = unitDirection(*a.moved);
-        at = middle;
-        meet = RS_Vector::dotP(u, unitDirection(*b.moved)) > 0. && std::abs(cross(u, b.from - a.to)) <= 1e-6 * distance;
-    }
-    if (meet)
-        a.to = b.from = at;
-    a.open = !meet;
-    return meet;
 }
 
 /** the side of the polyline coord is on: 1 left, -1 right of the way it runs, seen from the segment nearest to coord */
@@ -169,89 +117,36 @@ double offsetSide(const std::vector<const RS_Entity*>& segments, const RS_Vector
     return cross(unitDirection(*e), coord - e->getStartpoint()) < 0. ? -1. : 1.;
 }
 
-/** the segment moved to its side; without moved when it is an arc that has no radius left there */
-OffsetSegment moveSegment(const RS_Entity& e, size_t source, double side, double distance) {
-    OffsetSegment s;
-    s.source = source;
-    if (e.rtti() == RS2::EntityArc) {
-        const auto& arc = static_cast<const RS_Arc&>(e);
-        s.turn = arc.isReversed() ? -1. : 1.;
-        s.size = arc.getAngleLength();
-        const double radius = arc.getRadius() - side * s.turn * distance;
-        s.usedUp = arc.getRadius() / distance;
-        if (radius <= 1e-6 * distance)
-            return s;
-        s.moved.reset(new RS_Arc(nullptr, RS_ArcData(arc.getCenter(), radius, arc.getAngle1(), arc.getAngle2(),
-                                                     arc.isReversed())));
-    } else {
-        const RS_Vector u = unitDirection(e);
-        const RS_Vector by = RS_Vector(-u.y, u.x) * (side * distance);
-        s.moved.reset(new RS_Line(nullptr, e.getStartpoint() + by, e.getEndpoint() + by));
-        s.size = e.getLength();
-    }
-    s.from = s.moved->getStartpoint();
-    s.to = s.moved->getEndpoint();
-    return s;
+/** a segment as LC_PolylineOffset takes it, seen from origin: far from 0 there are fewer decimal places */
+LC_PolylineOffset::Segment offsetSegment(const RS_Entity& e, const RS_Vector& origin, size_t source) {
+    const auto point = [&origin](const RS_Vector& v) {
+        return LC_PolylineOffset::Point{v.x - origin.x, v.y - origin.y};
+    };
+    if (e.rtti() != RS2::EntityArc)
+        return LC_PolylineOffset::Segment::line(point(e.getStartpoint()), point(e.getEndpoint()), source);
+    const auto& arc = static_cast<const RS_Arc&>(e);
+    return LC_PolylineOffset::Segment::arc(point(arc.getCenter()), arc.getRadius(), arc.getAngle1(),
+                                           arc.getAngleLength(), arc.isReversed() ? -1. : 1., source);
 }
 
-/** joins the segments and takes out those that have no room; false: nothing is left */
-bool joinSegments(std::vector<OffsetSegment>& s, bool closed, double distance) {
-    const auto joinAfter = [&](size_t i) { // with the next one; at the ends of an open polyline nothing to join
-        if (i + 1 < s.size())
-            return joinOffset(s[i], s[i + 1], distance);
-        if (closed)
-            return joinOffset(s[i], s[0], distance);
-        s[i].open = false;
-        if (s[i].moved)
-            s[i].to = s[i].moved->getEndpoint();
-        return true;
-    };
-    const auto enough = [&] {
-        return closed ? s.size() > 2 || (s.size() == 2 && (s[0].turn != 0. || s[1].turn != 0.)) : !s.empty();
-    };
-    if (s.empty() || (closed && s.size() < 2)) // two lines, there and back, are a figure until one of them goes
-        return false;
-    for (size_t i = 0; i < s.size(); ++i)
-        joinAfter(i);
-    while (true) {
-        // the one that runs out of room first
-        size_t out = s.size();
-        double first = RS_MAXDOUBLE;
-        for (size_t i = 0; i < s.size(); ++i) {
-            double part = s[i].usedUp;
-            if (s[i].moved) {
-                const double left = joinedSize(s[i]);
-                if (left > 1e-9 * (s[i].turn == 0. ? distance : 1.))
-                    continue;
-                part = s[i].size / (s[i].size - left);
-            }
-            if (part < first) {
-                first = part;
-                out = i;
-            }
+/** the parts of the parallel of a polyline on the side of coord, seen from its start point; none: not possible */
+std::vector<LC_PolylineOffset::Part> partsOfOffset(const RS_Polyline& polyline, const RS_Vector& coord, double by) {
+    std::vector<const RS_Entity*> entities;
+    std::vector<LC_PolylineOffset::Segment> segments;
+    size_t index = 0;
+    for (const RS_Entity* e: polyline) {
+        if (e->rtti() != RS2::EntityLine && e->rtti() != RS2::EntityArc)
+            return {};
+        if (e->getLength() > std::max(1e-6 * by, RS_TOLERANCE)) {
+            entities.push_back(e);
+            segments.push_back(offsetSegment(*e, polyline.getStartpoint(), index));
         }
-        if (out == s.size())
-            return true;
-        while (true) {
-            s.erase(s.begin() + out);
-            if (!enough())
-                return false;
-            if (!closed && out == 0) {
-                if (s[0].moved)
-                    s[0].from = s[0].moved->getStartpoint();
-                break;
-            }
-            const size_t before = (out + s.size() - 1) % s.size();
-            const size_t after = out % s.size();
-            if (joinAfter(before) || (!closed && out == s.size()))
-                break;
-            if (s[before].turn != 0. || s[after].turn != 0.
-                    || RS_Vector::dotP(unitDirection(*s[before].moved), unitDirection(*s[after].moved)) > 0.)
-                break;
-            // the two sides of a slot narrower than twice the distance: it is gone
-            out = s[before].size < s[after].size ? before : after;
-        }
+        ++index;
     }
+    if (entities.empty())
+        return {};
+    const double side = offsetSide(entities, coord, polyline.isClosed());
+    return LC_PolylineOffset::Offset(segments, polyline.isClosed(), side, by).compute();
 }
 }
 
@@ -664,74 +559,73 @@ void RS_Polyline::reorder() {
 */
 
 
-/**
-  * Moves the polyline sideways: every segment by distance, joined where the neighbours meet. A segment that has no room
-  * left (a fillet smaller than the distance, a short side inside) goes and its neighbours are joined; segments of no
-  * length are left out; neighbours that do not meet get a line between them. A part of the result may still cross
-  * another part of it.
-  *
-  *@ coord, indicate direction of offset
-  *@ distance of offset
-  *@return false: not possible, the polyline is as before
-  */
-bool RS_Polyline::offset(const RS_Vector& coord, const double& distance){
-    const double by = std::abs(distance);
-    if (by < RS_TOLERANCE)
-        return true;
-    std::vector<const RS_Entity*> segments;
-    std::vector<size_t> source;
-    size_t index = 0;
-    for (const RS_Entity* e: *this) {
-        if (e->rtti() != RS2::EntityLine && e->rtti() != RS2::EntityArc)
-            return false;
-        if (e->getLength() > std::max(1e-6 * by, RS_TOLERANCE)) {
-            segments.push_back(e);
-            source.push_back(index);
-        }
-        ++index;
-    }
-    if (segments.empty())
-        return false;
-
-    const double side = offsetSide(segments, coord, isClosed());
-    std::vector<OffsetSegment> moved;
-    for (size_t i = 0; i < segments.size(); ++i)
-        moved.push_back(moveSegment(*segments[i], source[i], side, by));
-    if (!joinSegments(moved, isClosed(), by))
-        return false;
-    for (const OffsetSegment& s: moved) {
-        if (s.turn != 0. && joinedSize(s) > 2. * M_PI - RS_TOLERANCE_ANGLE)
-            return false;
-    }
-
-    const bool hasWidths = data.widths.size() == widthVertexCount();
-    std::vector<std::pair<double, double>> widths;
+/** makes this polyline, whose widths still are those of the original, a part of its offset */
+void RS_Polyline::takeOffsetPart(const LC_PolylineOffset::Part& part, const RS_Vector& origin) {
+    const auto world = [&origin](const LC_PolylineOffset::Point& p) {
+        return RS_Vector(origin.x + p.x, origin.y + p.y);
+    };
+    const auto from = data.widths;
+    const bool hasWidths = from.size() == widthVertexCount();
     clear();
     closingEntity = nullptr;
-    data.startpoint = data.endpoint = moved.front().from;
-    const auto add = [this](const RS_Vector& to, double bulge) {
-        RS_EntityContainer::addEntity(createVertex(to, bulge).release());
+    data.widths.clear();
+    if (!part.closed)
+        data.delFlag(RS2::FlagClosed);
+    data.startpoint = data.endpoint = world(part.segments.front().from);
+    for (size_t i = 0; i < part.segments.size(); ++i) {
+        const auto& s = part.segments[i];
+        const RS_Vector to = world(s.to);
+        RS_EntityContainer::addEntity(createVertex(to, s.bulge()).release());
         data.endpoint = to;
-    };
-    for (size_t i = 0; i < moved.size(); ++i) {
-        const OffsetSegment& s = moved[i];
-        const OffsetSegment& next = moved[(i + 1) % moved.size()];
-        add(s.to, s.turn * std::tan(joinedSize(s) / 4.));
-        if (hasWidths)
-            widths.push_back(data.widths[s.source]);
-        if (s.open) {
-            add(next.from, 0.);
-            if (hasWidths)
-                widths.emplace_back(data.widths[s.source].second, data.widths[next.source].first);
-        }
+        if (hasWidths && s.corner)
+            data.widths.emplace_back(from[s.source].second,
+                                     from[part.segments[(i + 1) % part.segments.size()].source].first);
+        else if (hasWidths)
+            data.widths.push_back(from[s.source]);
     }
-    if (hasWidths && !isClosed())
-        widths.push_back(data.widths.back());
-    data.widths = widths;
-    if (isClosed())
+    if (hasWidths && !part.closed)
+        data.widths.push_back(from.back());
+    if (part.closed)
         closingEntity = last();
     updateEndpoints();
     calculateBorders();
+}
+
+/**
+  * The parallel of the polyline: what is at the distance from it and nowhere nearer, corners kept sharp where there is
+  * room. It has several parts where the polyline is narrower than twice the distance in between.
+  *
+  *@ coord, indicate direction of offset
+  *@ distance of offset
+  *@return the parts, each a polyline with the attributes of this one; none: there is no room
+  */
+std::vector<std::unique_ptr<RS_Polyline>> RS_Polyline::offsetParts(const RS_Vector& coord, double distance) const {
+    std::vector<std::unique_ptr<RS_Polyline>> polylines;
+    if (std::abs(distance) < RS_TOLERANCE) {
+        polylines.emplace_back(static_cast<RS_Polyline*>(clone()));
+        return polylines;
+    }
+    for (const auto& part: partsOfOffset(*this, coord, std::abs(distance))) {
+        polylines.emplace_back(static_cast<RS_Polyline*>(clone()));
+        polylines.back()->takeOffsetPart(part, getStartpoint());
+    }
+    return polylines;
+}
+
+/**
+  * Moves the polyline sideways: it becomes the longest one of its offsetParts().
+  *
+  *@return false: not possible, the polyline is as before
+  */
+bool RS_Polyline::offset(const RS_Vector& coord, const double& distance){
+    if (std::abs(distance) < RS_TOLERANCE)
+        return true;
+    const auto parts = partsOfOffset(*this, coord, std::abs(distance));
+    if (parts.empty())
+        return false;
+    takeOffsetPart(*std::max_element(parts.begin(), parts.end(), [](const auto& a, const auto& b) {
+        return a.length() < b.length();
+    }), getStartpoint());
     return true;
 }
 

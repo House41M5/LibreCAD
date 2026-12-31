@@ -524,6 +524,7 @@ HEADERS += actions/rs_actionblocksadd.h \
     actions/lc_actionsplineexplode.h \
     lib/engine/lc_splinestroke.h \
     lib/engine/lc_biarcfit.h \
+    lib/engine/lc_polylineoffset.h \
     lib/engine/lc_splinefit.h \
     lib/engine/lc_splinegeom.h \
     actions/lc_splinepointsedit.h \

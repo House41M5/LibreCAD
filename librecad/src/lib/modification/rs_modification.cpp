@@ -2029,6 +2029,22 @@ bool RS_Modification::move(RS_MoveData& data) {
 }
 
 
+namespace {
+/** what the offset of an entity is: a new entity, several for a polyline that falls apart, none when not possible */
+std::vector<RS_Entity*> offsetOf(const RS_Entity& e, const RS_Vector& coord, double distance) {
+    std::vector<RS_Entity*> made;
+    if (e.rtti() == RS2::EntityPolyline) {
+        for (auto& part: static_cast<const RS_Polyline&>(e).offsetParts(coord, distance))
+            made.push_back(part.release());
+        return made;
+    }
+    std::unique_ptr<RS_Entity> ec{e.clone()};
+    if (ec->offset(coord, distance))
+        made.push_back(ec.release());
+    return made;
+}
+}
+
 /**
  * Offset all selected entities with the given mouse position and distance
  *
@@ -2051,28 +2067,27 @@ bool RS_Modification::offset(const RS_OffsetData& data) {
         // too slow:
         for(auto e: *m_container){
 			if (e && e->isSelected()) {
-                RS_Entity* ec = e->clone();
-				//highlight is used by trim actions. do not carry over flag
-				ec->setHighlighted(false);
-
-				if (!ec->offset(data.coord, num*data.distance)) {
-                    delete ec;
+                const std::vector<RS_Entity*> made = offsetOf(*e, data.coord, num*data.distance);
+                if (made.empty()) {
                     e->setSelected(false); // step 181: not taken out below when nothing comes in its place
                     allDone = false;
-                    continue;
                 }
-                if (data.useCurrentLayer) {
-                    ec->setLayerToActive();
+                for (RS_Entity* ec: made) {
+                    //highlight is used by trim actions. do not carry over flag
+                    ec->setHighlighted(false);
+                    if (data.useCurrentLayer) {
+                        ec->setLayerToActive();
+                    }
+                    if (data.useCurrentAttributes) {
+                        ec->setPenToActive();
+                    }
+                    if (ec->rtti()==RS2::EntityInsert) {
+                        static_cast<RS_Insert*>(ec)->update();
+                    }
+                    // since 2.0.4.0: keep selection
+                    ec->setSelected(true);
+                    addList.push_back(ec);
                 }
-                if (data.useCurrentAttributes) {
-                    ec->setPenToActive();
-                }
-                if (ec->rtti()==RS2::EntityInsert) {
-					static_cast<RS_Insert*>(ec)->update();
-                }
-                // since 2.0.4.0: keep selection
-                ec->setSelected(true);
-				addList.push_back(ec);
             }
         }
     }

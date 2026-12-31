@@ -58,6 +58,10 @@ struct RS_PolylineData : public RS_Flags {
 
 std::ostream& operator << (std::ostream& os, const RS_PolylineData& pd);
 
+namespace LC_PolylineOffset {
+struct Part;
+}
+
 /**
  * Class for a poly line entity (lots of connected lines and arcs).
  *
@@ -132,6 +136,8 @@ public:
 	//void reorder() override;
 
 	bool offset(const RS_Vector& coord, const double& distance) override;
+    /** the parallel of the polyline, in as many parts as it has; none: there is no room */
+    std::vector<std::unique_ptr<RS_Polyline>> offsetParts(const RS_Vector& coord, double distance) const;
 	void move(const RS_Vector& offset) override;
 	void rotate(const RS_Vector& center, const double& angle) override;
 	void rotate(const RS_Vector& center, const RS_Vector& angleVector) override;
@@ -164,6 +170,7 @@ public:
 protected:
     std::unique_ptr<RS_Entity> createVertex(const RS_Vector& v,
                 double bulge=0.0, bool prepend=false);
+    void takeOffsetPart(const LC_PolylineOffset::Part& part, const RS_Vector& origin);
     /** the width band, filled with the pen colour, under the centre line (kai fork, step 57 ข) */
     void drawWidth(RS_Painter* painter, RS_GraphicView* view) const;
     /** start / end width of segment k, from the constant width or the vertex list */
