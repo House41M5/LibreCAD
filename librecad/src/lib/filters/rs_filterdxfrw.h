@@ -173,7 +173,7 @@ public:
     void getEntityAttributes(DRW_Entity* ent, const RS_Entity* entity);
 
     static QString toDxfString(const QString& str);
-    static QString toNativeString(const QString& data);
+    static QString toNativeString(const QString& data, bool mtextCodes = true);
 
 public:
     RS_Pen attributesToPen(const DRW_Layer* att) const;

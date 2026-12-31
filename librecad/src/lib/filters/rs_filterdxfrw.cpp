@@ -1006,7 +1006,8 @@ void RS_FilterDXFRW::addText(const DRW_Text& data) {
         dir = RS_TextData::None;
     }
 
-    QString mtext = toNativeString(QString::fromUtf8(data.text.c_str()));
+    // a TEXT is one line without MTEXT codes: "d:\Project" is a path
+    QString mtext = toNativeString(QString::fromUtf8(data.text.c_str()), false);
     // use default style for the drawing:
     if (sty.isEmpty()) {
         // japanese, cyrillic:
@@ -3808,13 +3809,16 @@ QString RS_FilterDXFRW::toDxfString(const QString& str) {
 
 /**
  * Converts a DXF encoded string into a native Unicode string.
+ *
+ * @param mtextCodes false for a TEXT: the codes of an MTEXT (font tags, \P,
+ *                   \~) are plain characters there.
  */
-QString RS_FilterDXFRW::toNativeString(const QString& data) {
+QString RS_FilterDXFRW::toNativeString(const QString& data, bool mtextCodes) {
     QString res;
 
     // Ignore font tags:
     int j = 0;
-    for (int i=0; i<data.length(); ++i) {
+    for (int i=0; mtextCodes && i<data.length(); ++i) {
         if (data.at(i).unicode() == 0x7B){ //is '{' ?
             if (data.at(i+1).unicode() == 0x5c){ //and is "{\" ?
                 //check known codes
@@ -3839,10 +3843,12 @@ QString RS_FilterDXFRW::toNativeString(const QString& data) {
     }
     res.append(data.mid(j));
 
-    // Line feed:
-    res = res.replace(QRegExp("\\\\P"), "\n");
-    // Space:
-    res = res.replace(QRegExp("\\\\~"), " ");
+    if (mtextCodes) {
+        // Line feed:
+        res = res.replace(QRegExp("\\\\P"), "\n");
+        // Space:
+        res = res.replace(QRegExp("\\\\~"), " ");
+    }
     // Tab:
     res = res.replace(QRegExp("\\^I"), "    ");//RLZ: change 4 spaces for \t when mtext have support for tab
     // diameter:
