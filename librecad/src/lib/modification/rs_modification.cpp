@@ -2042,6 +2042,7 @@ bool RS_Modification::offset(const RS_OffsetData& data) {
     }
 
 	std::vector<RS_Entity*> addList;
+    bool allDone = true;
 
     // Create new entities
     for (int num=1;
@@ -2056,6 +2057,8 @@ bool RS_Modification::offset(const RS_OffsetData& data) {
 
 				if (!ec->offset(data.coord, num*data.distance)) {
                     delete ec;
+                    e->setSelected(false); // step 181: not taken out below when nothing comes in its place
+                    allDone = false;
                     continue;
                 }
                 if (data.useCurrentLayer) {
@@ -2078,7 +2081,7 @@ bool RS_Modification::offset(const RS_OffsetData& data) {
     deselectOriginals(data.number==0);
     addNewEntities(addList);
 
-    return true;
+    return allDone;
 }
 
 
@@ -2619,6 +2622,17 @@ bool RS_Modification::trimAmount(const RS_Vector& trimCoord,
         return false;
     }
     if(trimEntity->isLocked() || ! trimEntity->isVisible()) return false;
+
+    // step 181: a line has two ends, an arc is less than a circle. Longer than that an arc came back as the short rest,
+    // shortened by more than it has a line ran the other way
+    const bool arc = trimEntity->rtti() == RS2::EntityArc;
+    if (arc || trimEntity->rtti() == RS2::EntityLine) {
+        const double length = trimEntity->getLength() + dist;
+        if (length < RS_TOLERANCE)
+            return false;
+        if (arc && length / trimEntity->getRadius() > 2. * M_PI - RS_TOLERANCE_ANGLE)
+            return false;
+    }
 
 	RS_AtomicEntity* trimmed = nullptr;
 

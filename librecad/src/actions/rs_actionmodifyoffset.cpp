@@ -59,7 +59,9 @@ void RS_ActionModifyOffset::init(int status) {
 
 void RS_ActionModifyOffset::trigger() {
     RS_Modification m(*container, graphicView);
-	m.offset(*data);
+    if (!m.offset(*data)) {
+        RS_DIALOGFACTORY->commandMessage(tr("No room for the offset of some of the entities: they stay as they are."));
+    }
 	RS_DIALOGFACTORY->updateSelectionWidget(container->countSelected(),
 											container->totalSelectedLength());
 	finish(false);

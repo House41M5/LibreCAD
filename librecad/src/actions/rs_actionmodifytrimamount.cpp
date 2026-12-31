@@ -86,7 +86,12 @@ void RS_ActionModifyTrimAmount::trigger() {
                             : tr("The spline is not long enough (or closed)."));
             }
         } else {
-		    m.trimAmount(*trimCoord, static_cast<RS_AtomicEntity*>(trimEntity), d);
+            if (!m.trimAmount(*trimCoord, static_cast<RS_AtomicEntity*>(trimEntity), d)
+                    && !trimEntity->isLocked()) {
+                RS_DIALOGFACTORY->commandMessage(
+                    d >= 0. ? tr("An arc cannot be longer than a full circle.")
+                            : tr("The entity is not long enough."));
+            }
         }
 
 		trimEntity = nullptr;
