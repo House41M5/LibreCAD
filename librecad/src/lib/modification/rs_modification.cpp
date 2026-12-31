@@ -469,6 +469,8 @@ void RS_Modification::copy(const RS_Vector& ref, const bool cut) {
 
     RS_CLIPBOARD->clear();
     RS_CLIPBOARD->getGraphic()->setUnit(m_graphic->getUnit());
+    // the pens on the clipboard name their linetypes only; pasteLineTypes() takes the ones used
+    RS_CLIPBOARD->getGraphic()->setDxfLineTypes(m_graphic->getDxfLineTypes());
 
     // Issue #2921: Cut must be undoable; copyEntity() records each cut
     // entity via m_document->addUndoable(), which needs an open undo
@@ -725,6 +727,7 @@ void RS_Modification::paste(const RS_PasteData& data, RS_Graphic* source) {
     // every one the pasted entities name, before resolving any of them by
     // name below. pasteBlocks() also re-homes each materialized block's own
     // entities onto the target's same-named layer.
+    pasteLineTypes(*source);
     pasteLayers(source);
     pasteBlocks(source);
 
@@ -776,23 +779,7 @@ void RS_Modification::paste(const RS_PasteData& data, RS_Graphic* source) {
             // scaleFactor and angle properties during update().
             // This ensures correct behavior for nested inserts at any depth,
             // and safe block reuse across multiple pastes.
-            for(RS_Entity* e: std::as_const(*source)){
-                RS_Entity* e2 = e->clone();
-                e2->reparent(b);
-                b->addEntity(e2);
-                // Issue #2548: as above, keep each entity's own layer.
-                if (const RS_Layer* l = e->getLayer()) {
-                    e2->setLayer(l->getName());
-                }
-                if (e2->rtti() == RS2::EntityInsert) {
-                    // As in copyEntity(): e2 still carries whatever cached,
-                    // transformed copy of its block's entities it had at
-                    // clone() time. pasteBlocks(), above, already
-                    // materialized that block in m_graphic; rebuild the
-                    // cache from it, discarding the stale one.
-                    static_cast<RS_Insert*>(e2)->update();
-                }
-            }
+            fillBlock(*b, *source);
         }
 
         // create insert: outer Insert carries all transformations (scale + angle)
@@ -815,6 +802,91 @@ void RS_Modification::paste(const RS_PasteData& data, RS_Graphic* source) {
     }
 
     RS_DEBUG->print(RS_Debug::D_DEBUGGING, "RS_Modification::paste: OK");
+}
+
+
+/**
+ * Clones source's entities into block, raw. Its layers and blocks are in m_graphic already.
+ */
+void RS_Modification::fillBlock(RS_Block& block, const RS_Graphic& source) {
+    for(RS_Entity* e: source){
+        RS_Entity* e2 = e->clone();
+        e2->reparent(&block);
+        block.addEntity(e2);
+        // Issue #2548: as in paste(), keep each entity's own layer.
+        if (const RS_Layer* l = e->getLayer()) {
+            e2->setLayer(l->getName());
+        }
+        if (e2->rtti() == RS2::EntityInsert) {
+            // As in copyEntity(): e2 still carries whatever cached,
+            // transformed copy of its block's entities it had at
+            // clone() time. pasteBlocks() already
+            // materialized that block in m_graphic; rebuild the
+            // cache from it, discarding the stale one.
+            static_cast<RS_Insert*>(e2)->update();
+        }
+    }
+}
+
+QString RS_Modification::separateBlockNames(RS_Graphic& source, RS_Graphic& target, const QString& blockName) {
+    auto unusedName = [&](QString name) {
+        while (source.findBlock(name) || target.findBlock(name)) {
+            name = source.newBlockName(target.newBlockName(name));
+        }
+        return name;
+    };
+    // Keep imported references separate from existing destination definitions.
+    for (RS_Block* block : *source.getBlockList()) {
+        const QString oldName = block->getName();
+        if (target.findBlock(oldName)) {
+            source.getBlockList()->rename(block, unusedName(oldName));
+            source.renameInserts(oldName, block->getName());
+        }
+    }
+    return unusedName(blockName);
+}
+
+RS_Block* RS_Modification::importBlock(RS_Graphic& source, const QString& blockName) {
+    if (m_graphic == nullptr) {
+        return nullptr;
+    }
+    RS_Block* block = addNewBlock(separateBlockNames(source, *m_graphic, blockName), *m_graphic);
+    pasteLineTypes(source);
+    pasteLayers(&source);
+    pasteBlocks(&source);
+    fillBlock(*block, source);
+    return block;
+}
+
+/**
+ * Adds the linetypes of source's table that its layers and entities use and the destination does not have: a pen has
+ * only the name (RS_Pen::getLineTypeName), without the table entry it is drawn and saved as a built-in one.
+ */
+void RS_Modification::pasteLineTypes(RS_Graphic& source) {
+    auto bring = [&](const RS_Pen& pen) {
+        const QString& name = pen.getLineTypeName();
+        if (name.isEmpty() || m_graphic->findDxfLineType(name) != nullptr) {
+            return;
+        }
+        if (const RS_Graphic::DxfLineType* lt = source.findDxfLineType(name)) {
+            m_graphic->addDxfLineType(*lt);
+        }
+    };
+    for (const RS_Layer* l: *source.getLayerList()) {
+        if (l != nullptr) {
+            bring(l->getPen());
+        }
+    }
+    for (const RS_Entity* e: source) {
+        bring(e->getPen(false));
+    }
+    for (const RS_Block* b: *source.getBlockList()) {
+        if (b != nullptr) {
+            for (const RS_Entity* e: *b) {
+                bring(e->getPen(false));
+            }
+        }
+    }
 }
 
 

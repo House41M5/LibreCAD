@@ -51,6 +51,7 @@
 #include "intern/qc_actiongetselect.h"
 #include "intern/qc_actiongetent.h"
 #include "rs_math.h"
+#include "rs_modification.h"
 #include "rs_debug.h"
 #include "rs_filterdxfrw.h"
 #include "rs_units.h"
@@ -1022,48 +1023,21 @@ void Doc_plugin_interface::addInsert(QString name, QPointF ins, QPointF scale, q
 
 /*TODO RLZ: add undo support in this method*/
 QString Doc_plugin_interface::addBlockfromFromdisk(QString fullName){
-	if (fullName.isEmpty() || !doc)
-		return nullptr;
-    RS_BlockList* blockList = doc->getBlockList();
-	if (!blockList)
-		return nullptr;
+    if (fullName.isEmpty() || !doc || !docGr)
+        return nullptr;
 
-    QFileInfo fi(fullName);
-    QString s = fi.completeBaseName();
-
-	QString name = blockList->newName(s);
-
-    if (fi.isReadable()) {
-        RS_BlockData d(name, RS_Vector(0,0), false);
-        RS_Block *b = new RS_Block(doc, d);
-        RS_Graphic g;
-        if (!g.open(fi.absoluteFilePath(), RS2::FormatUnknown)) {
-            RS_DEBUG->print(RS_Debug::D_WARNING,
-                            "Doc_plugin_interface::addBlockfromFromdisk: Cannot open file: %s", fullName.toStdString().c_str());
-            delete b;
-			return nullptr;
-        }
-        RS_LayerList* ll = g.getLayerList();
-        for (unsigned int i = 0; i<ll->count(); i++){
-            RS_Layer* nl = ll->at(i)->clone();
-            docGr->addLayer(nl);
-        }
-        RS_BlockList* bl = g.getBlockList();
-        for (int i = 0; i<bl->count(); i++){
-            RS_Block* nb = (RS_Block*)bl->at(i)->clone();
-            docGr->addBlock(nb);
-        }
-        for (unsigned int i = 0; i<g.count(); i++){
-            RS_Entity* e = g.entityAt(i)->clone();
-            e->reparent(b);
-            b->addEntity(e);
-        }
-        docGr->addBlock(b);
-        return name;
-
-    } else {
-		return nullptr;
+    const QFileInfo fi(fullName);
+    if (!fi.isReadable())
+        return nullptr;
+    RS_Graphic g;
+    if (!g.open(fi.absoluteFilePath(), RS2::FormatUnknown)) {
+        RS_DEBUG->print(RS_Debug::D_WARNING,
+                        "Doc_plugin_interface::addBlockfromFromdisk: Cannot open file: %s", fullName.toStdString().c_str());
+        return nullptr;
     }
+    // as a library file (RS_Creation::createLibraryInsert): the drawing's own layers and blocks stay as they are
+    const RS_Block* b = RS_Modification{*docGr}.importBlock(g, fi.completeBaseName());
+    return b ? b->getName() : QString{};
 }
 
 void Doc_plugin_interface::addEntity(Plug_Entity *handle){

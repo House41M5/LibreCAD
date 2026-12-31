@@ -964,21 +964,7 @@ RS_Insert* RS_Creation::createLibraryInsert(RS_LibraryInsertData& data) {
     }
 
     if (s.isEmpty()) {
-        auto unusedName = [&](QString name) {
-            while (g.findBlock(name) || graphic->findBlock(name)) {
-                name = g.newBlockName(graphic->newBlockName(name));
-            }
-            return name;
-        };
-        // Keep imported references separate from existing destination definitions.
-        for (RS_Block* block : *g.getBlockList()) {
-            const QString oldName = block->getName();
-            if (graphic->findBlock(oldName)) {
-                g.getBlockList()->rename(block, unusedName(oldName));
-                g.renameInserts(oldName, block->getName());
-            }
-        }
-        s = unusedName(fileInfo.completeBaseName());
+        s = RS_Modification::separateBlockNames(g, *graphic, fileInfo.completeBaseName());
     }
 
     RS_Modification m(*container, graphicView);

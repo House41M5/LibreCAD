@@ -10,6 +10,8 @@
 //            back  getData(), the given keys changed, all of it to updateData() (circletools)
 //            same  as back, the layer / line type / width / colour from the entity on the source layer (sameprop)
 //            layer the layer's own properties read and written back by their names
+//            file  a drawing (the source field) as a block of this one, inserted at x,y (the last field) on the layer
+//                  (addBlockfromFromdisk + addInsert: pidlines)
 //          Not part of the user's set-up: the test copies the dll into Documents/LibreCAD/plugins for the run and
 //          removes it afterwards.
 #include "lctest.h"
@@ -58,6 +60,16 @@ static void apiEdits(Document_Interface *doc, const QString &list)
             doc->getCurrentLayerProperties(&color, &width, &ltype);
             doc->setCurrentLayerProperties(color, width, ltype);
             doc->setLayer(keep);
+            ++done;
+            continue;
+        }
+        if (c.at(1) == QLatin1String("file")) {
+            const QString keep = doc->getCurrentLayer(), block = doc->addBlockfromFromdisk(c.at(2));
+            doc->setLayer(c.at(0));
+            doc->addInsert(block, QPointF(c.at(3).section(',', 0, 0).toDouble(), c.at(3).section(',', 1).toDouble()),
+                           QPointF(1, 1), 0);
+            doc->setLayer(keep);
+            logLine(QStringLiteral("api: block %1").arg(block));
             ++done;
             continue;
         }

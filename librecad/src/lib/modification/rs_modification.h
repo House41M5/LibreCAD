@@ -33,6 +33,7 @@
 #include "rs_vector.h"
 
 class RS_AtomicEntity;
+class RS_Block;
 class RS_Entity;
 class RS_Spline;
 struct RS_SplineData;
@@ -232,6 +233,17 @@ public:
 
 public:
     void paste(const RS_PasteData& data, RS_Graphic* source=nullptr);
+    /**
+     * The entities of source as a new block of this graphic, with the layers, linetypes and blocks they need. What the
+     * graphic has under the same name stays as it is; a block of source's own by such a name is renamed (in source).
+     * Not inserted, no undo cycle. @return the block, nullptr without a graphic
+     */
+    RS_Block* importBlock(RS_Graphic& source, const QString& blockName);
+    /**
+     * Renames the blocks of source that have a name target has as well, with their inserts.
+     * @return blockName, or a name made from it that neither has
+     */
+    static QString separateBlockNames(RS_Graphic& source, RS_Graphic& target, const QString& blockName);
 
     bool move(RS_MoveData& data);
     bool rotate(RS_RotateData& data);
@@ -304,6 +316,8 @@ private:
     void copyLayers(RS_Entity* e);
     void copyBlocks(RS_Entity* e);
     bool pasteLayers(RS_Graphic* source);
+    void pasteLineTypes(RS_Graphic& source);
+    void fillBlock(RS_Block& block, const RS_Graphic& source);
     bool pasteBlocks(RS_Graphic* source);
     bool pasteContainer(RS_Entity* entity, RS_EntityContainer* container, QHash<QString, QString>blocksDict, RS_Vector insertionPoint);
     void pasteEntity(RS_Entity* entity, RS_EntityContainer* container);
