@@ -26,6 +26,8 @@
 **********************************************************************/
 
 #include<iostream>
+#include<set>
+#include<vector>
 #include "qc_applicationwindow.h"
 #include "rs_undocycle.h"
 #include "rs_undo.h"
@@ -99,32 +101,22 @@ void RS_Undo::startUndoCycle()
     // if there are undo cycles behind undoPointer
     // remove obsolete entities and undoCycles
     if (undoList.size() > removePointer) {
-        // collect remaining undoables
-        std::list<RS_Undoable*> keep;
+        // what the remaining cycles still need
+        std::set<RS_Undoable*> keep;
         for (auto it = undoList.begin(); it != undoList.begin() + removePointer; ++it) {
-            for (auto u: (*it)->getUndoables()){
-                keep.push_back( u);
-            }
+            keep.insert((*it)->getUndoables().begin(), (*it)->getUndoables().end());
         }
-        keep.unique();
 
-        // collect obsolete undoables
-        std::list<RS_Undoable*> obsolete;
+        // delete the others, each once, all in one call
+        std::set<RS_Undoable*> obsolete;
         for (auto it = undoList.begin() + removePointer; it != undoList.end(); ++it) {
-            for (auto u: (*it)->getUndoables()){
-                obsolete.push_back( u);
+            for (auto u: (*it)->getUndoables()) {
+                if (keep.count(u) == 0) {
+                    obsolete.insert(u);
+                }
             }
         }
-        // unique() only works correct on sorted list!
-        obsolete.sort();
-        obsolete.unique();
-
-        // delete obsolete undoables which are not in keep list
-        for (auto it = obsolete.begin(); it != obsolete.end(); ++it) {
-            if (keep.end() == std::find( keep.begin(), keep.end(), *it)) {
-                removeUndoable( *it);
-            }
-        }
+        removeUndoables({obsolete.begin(), obsolete.end()});
 
         // clean up obsolete undoCycles
         while (undoList.size() > removePointer) {
@@ -134,6 +126,13 @@ void RS_Undo::startUndoCycle()
 
     // alloc new undoCycle
     currentCycle = std::make_shared<RS_UndoCycle>();
+}
+
+
+void RS_Undo::removeUndoables(const std::vector<RS_Undoable*>& undoables) {
+    for (RS_Undoable* u: undoables) {
+        removeUndoable(u);
+    }
 }
 
 

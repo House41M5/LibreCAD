@@ -1262,7 +1262,30 @@ RS_Polyline* RS_Modification::addPolylineNode(RS_Polyline& polyline,
     newPolyline->setClosed(polyline.isClosed());
     newPolyline->setSelected(polyline.isSelected());
     newPolyline->setLayer(polyline.getLayer());
-    newPolyline->setPen(polyline.getPen());
+    newPolyline->setPen(polyline.getPen(false));
+
+    // the bulges of the two parts: a node on an arc leaves the arc as it is
+    double bulge1 = 0.;
+    double bulge2 = 0.;
+    double part = 0.;
+    if (segment.rtti() == RS2::EntityArc) {
+        const auto& arc = static_cast<const RS_Arc&>(segment);
+        const double angle = arc.getCenter().angleTo(node);
+        const double sweep = arc.getAngleLength();
+        const double sweep1 = RS_Math::correctAngle(arc.isReversed() ? arc.getAngle1() - angle
+                                                                     : angle - arc.getAngle1());
+        const double sign = arc.isReversed() ? -1. : 1.;
+        if (std::abs(node.distanceTo(arc.getCenter()) - arc.getRadius()) < 1.0e-4 && sweep1 < sweep) {
+            bulge1 = sign * std::tan(sweep1 / 4.);
+            bulge2 = sign * std::tan((sweep - sweep1) / 4.);
+            part = sweep1 / sweep;
+        }
+    } else if (segment.getLength() > RS_TOLERANCE) {
+        part = std::min(1., segment.getStartpoint().distanceTo(node) / segment.getLength());
+    }
+    double closingBulge = polyline.getClosingBulge();
+    size_t splitAt = 0;
+    size_t index = 0;
 
     // copy polyline and add new node:
     bool first = true;
@@ -1296,15 +1319,18 @@ RS_Polyline* RS_Modification::addPolylineNode(RS_Polyline& polyline,
                 RS_DEBUG->print("RS_Modification::addPolylineNode: node: %f/%f",
                                 node.x, node.y);
 
-                newPolyline->setNextBulge(0.0);
+                splitAt = index + 1;
+                newPolyline->setNextBulge(bulge1);
                 newPolyline->addVertex(node);
 
                 RS_DEBUG->print("RS_Modification::addPolylineNode: after node: %f/%f",
                                 ae->getEndpoint().x, ae->getEndpoint().y);
 
 				if (ae!=lastEntity || !polyline.isClosed()) {
-                    newPolyline->setNextBulge(0.0);
+                    newPolyline->setNextBulge(bulge2);
                     newPolyline->addVertex(ae->getEndpoint());
+                } else {
+                    closingBulge = bulge2;
                 }
             } else {
                 RS_DEBUG->print("RS_Modification::addPolylineNode: normal vertex found: %f/%f",
@@ -1319,10 +1345,12 @@ RS_Polyline* RS_Modification::addPolylineNode(RS_Polyline& polyline,
             RS_DEBUG->print(RS_Debug::D_WARNING,
                             "RS_Modification::addPolylineNode: Polyline contains non-atomic entities");
         }
+        ++index;
     }
 
-    newPolyline->setNextBulge(polyline.getClosingBulge());
+    newPolyline->setNextBulge(closingBulge);
     newPolyline->endPolyline();
+    newPolyline->setWidthFromSplit(polyline, splitAt, part);
 
     // add new polyline:
     m_container->addEntity(newPolyline);
@@ -1396,7 +1424,7 @@ RS_Polyline* RS_Modification::deletePolylineNode(RS_Polyline& polyline,
     newPolyline->setClosed(polyline.isClosed());
     newPolyline->setSelected(polyline.isSelected());
     newPolyline->setLayer(polyline.getLayer());
-    newPolyline->setPen(polyline.getPen());
+    newPolyline->setPen(polyline.getPen(false));
 
     // copy polyline and drop deleted node:
     bool first = true;
@@ -1457,6 +1485,7 @@ RS_Polyline* RS_Modification::deletePolylineNode(RS_Polyline& polyline,
     RS_DEBUG->print("RS_Modification::deletePolylineNode: ending polyline");
     newPolyline->setNextBulge(polyline.getClosingBulge());
     newPolyline->endPolyline();
+    newPolyline->setWidthFrom(polyline);
 
     //if (newPolyline->count()==1) {
     //}
@@ -1587,7 +1616,7 @@ RS_Polyline* RS_Modification::deletePolylineNodesBetween(RS_Polyline& polyline,
     newPolyline->setClosed(polyline.isClosed());
     newPolyline->setSelected(polyline.isSelected());
     newPolyline->setLayer(polyline.getLayer());
-    newPolyline->setPen(polyline.getPen());
+    newPolyline->setPen(polyline.getPen(false));
 
     if (startpointInvolved && deleteStart && polyline.isClosed()) {
         newPolyline->setNextBulge(0.0);
@@ -1691,6 +1720,7 @@ RS_Polyline* RS_Modification::deletePolylineNodesBetween(RS_Polyline& polyline,
     RS_DEBUG->print("RS_Modification::deletePolylineNodesBetween: ending polyline");
     newPolyline->setNextBulge(polyline.getClosingBulge());
     newPolyline->endPolyline();
+    newPolyline->setWidthFrom(polyline);
 
     // add new polyline:
     RS_DEBUG->print("RS_Modification::deletePolylineNodesBetween: adding new polyline");
@@ -1778,7 +1808,7 @@ RS_Polyline* RS_Modification::polylineTrim(RS_Polyline& polyline,
     newPolyline->setClosed(polyline.isClosed());
     newPolyline->setSelected(polyline.isSelected());
     newPolyline->setLayer(polyline.getLayer());
-    newPolyline->setPen(polyline.getPen());
+    newPolyline->setPen(polyline.getPen(false));
 
     // normal trimming: start removing nodes at trim segment. ends stay the same
 	if (!reverseTrim) {
@@ -1925,6 +1955,7 @@ RS_Polyline* RS_Modification::polylineTrim(RS_Polyline& polyline,
     RS_DEBUG->print("RS_Modification::polylineTrim: ending polyline");
     newPolyline->setNextBulge(polyline.getClosingBulge());
     newPolyline->endPolyline();
+    newPolyline->setWidthFrom(polyline);
 
     // add new polyline:
     RS_DEBUG->print("RS_Modification::polylineTrim: adding new polyline");
@@ -3281,8 +3312,9 @@ bool RS_Modification::bevel(const RS_Vector& coord1, RS_AtomicEntity* entity1,
         idx = idx1;
 
         bevel->setSelected(baseContainer->isSelected());
-        bevel->setLayer(baseContainer->getLayer());
-        bevel->setPen(baseContainer->getPen());
+        // as RS_Polyline::createVertex(): the segments have the layer and pen of the polyline
+        bevel->setLayer(nullptr);
+        bevel->setPen(RS_Pen(RS2::FlagInvalid));
 
         // insert bevel at the right position:
         // idx2-idx1 > 1: in a two-segment polyline the segments are also first and last,
@@ -3303,7 +3335,9 @@ bool RS_Modification::bevel(const RS_Vector& coord1, RS_AtomicEntity* entity1,
     }
 
     if (isPolyline) {
-        ((RS_Polyline*)baseContainer)->updateEndpoints();
+        auto* changed = static_cast<RS_Polyline*>(baseContainer);
+        changed->updateEndpoints();
+        changed->setWidthFrom(*changed);
     }
 
     if (m_graphicView) {
@@ -3513,8 +3547,9 @@ bool RS_Modification::round(const RS_Vector& coord,
         int idx2 = baseContainer->findEntity(trimmed2);
 
         arc->setSelected(baseContainer->isSelected());
-        arc->setLayer(baseContainer->getLayer());
-        arc->setPen(baseContainer->getPen());
+        // as RS_Polyline::createVertex(): the segments have the layer and pen of the polyline
+        arc->setLayer(nullptr);
+        arc->setPen(RS_Pen(RS2::FlagInvalid));
 
         RS_DEBUG->print("RS_Modification::round: idx1<idx2: %d", (int)(idx1<idx2));
         RS_DEBUG->print("RS_Modification::round: idx1!=0: %d", (int)(idx1!=0));
@@ -3543,7 +3578,9 @@ bool RS_Modification::round(const RS_Vector& coord,
     }
 
     if (isPolyline) {
-        ((RS_Polyline*)baseContainer)->updateEndpoints();
+        auto* changed = static_cast<RS_Polyline*>(baseContainer);
+        changed->updateEndpoints();
+        changed->setWidthFrom(*changed);
     }
 
     if (m_graphicView) {
@@ -3629,6 +3666,30 @@ static void update_exploded_children_recursively(
 
 
 /**
+ * What a piece of a dimension has ByBlock it had from the dimension: left ByBlock outside of it, it is drawn black.
+ */
+static void takeByBlockFrom(const RS_Pen& dimension, RS_Entity* e) {
+    RS_Pen pen = e->getPen(false);
+    if (pen.isValid()) {
+        if (pen.getColor().isByBlock())
+            pen.setColor(dimension.getColor());
+        if (pen.getWidth() == RS2::WidthByBlock)
+            pen.setWidth(dimension.getWidth());
+        if (pen.getLineType() == RS2::LineByBlock) {
+            pen.setLineType(dimension.getLineType());
+            pen.setLineTypeName(dimension.getLineTypeName());
+            pen.setLineTypeScale(dimension.getLineTypeScale());
+        }
+        e->setPen(pen);
+    }
+    if (e->isContainer()) {
+        for (RS_Entity* child: *static_cast<RS_EntityContainer*>(e))
+            takeByBlockFrom(dimension, child);
+    }
+}
+
+
+/**
  * Removes the selected entity containers and adds the entities in them as
  * new single entities.
  */
@@ -3660,6 +3721,7 @@ bool RS_Modification::explode(const bool remove /*= true*/)
                 RS2::ResolveLevel rl;
                 bool resolvePen;
                 bool resolveLayer;
+                bool isDimension = false;
 
                 switch (ec->rtti()) {
                 case RS2::EntitySpline: {
@@ -3703,6 +3765,7 @@ bool RS_Modification::explode(const bool remove /*= true*/)
                 case RS2::EntityDimAngular:
                 case RS2::EntityDimLeader:
                 case RS2::EntityDimArc:
+                    isDimension = true;
                     rl = RS2::ResolveNone;
                     resolveLayer = true;
                     resolvePen = false;
@@ -3733,6 +3796,13 @@ bool RS_Modification::explode(const bool remove /*= true*/)
                         // subjects to the current explode() call.
                         update_exploded_children_recursively(ec, e2, clone,
                                 rl, resolveLayer, resolvePen);
+                        if (isDimension) {
+                            const RS_Pen pen = ec->getPen(false);
+                            // a leader's lines have no pen of their own
+                            if (!clone->getPen(false).isValid())
+                                clone->setPen(pen);
+                            takeByBlockFrom(pen, clone);
+                        }
 /*
                         if (resolveLayer) {
                             clone->setLayer(ec->getLayer());
@@ -3871,7 +3941,7 @@ bool RS_Modification::explodeTextIntoLetters(RS_MText* text, std::vector<RS_Enti
                                     RS2::Update));
 
                     tl->setLayer(text->getLayer());
-                    tl->setPen(text->getPen());
+                    tl->setPen(text->getPen(false));
 
 					addList.push_back(tl);
                     tl->update();
@@ -3915,7 +3985,7 @@ bool RS_Modification::explodeTextIntoLetters(RS_Text* text, std::vector<RS_Entit
                                     RS2::Update));
 
             tl->setLayer(text->getLayer());
-            tl->setPen(text->getPen());
+            tl->setPen(text->getPen(false));
 
 			addList.push_back(tl);
             tl->update();

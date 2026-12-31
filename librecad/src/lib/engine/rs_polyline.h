@@ -153,6 +153,14 @@ public:
     /** @return true when the polyline has a width to draw (constant, or valid per-vertex widths not all 0) */
     bool hasWidth() const;
 
+    /**
+     * Takes the width of a polyline this one was made from. Widths that change along it need the vertices they were
+     * read for: they are taken only while the number of vertices is the same.
+     */
+    void setWidthFrom(const RS_Polyline& other);
+    /** setWidthFrom() a polyline that has one vertex less: this one's segment k starts at t (0..1) of its segment k-1 */
+    void setWidthFromSplit(const RS_Polyline& other, size_t k, double t);
+
 protected:
     std::unique_ptr<RS_Entity> createVertex(const RS_Vector& v,
                 double bulge=0.0, bool prepend=false);

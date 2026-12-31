@@ -75,6 +75,8 @@ public:
         }
     }
 
+    void removeUndoables(const std::vector<RS_Undoable*>& undoables) override;
+
     /**
      * @return Currently active drawing pen.
      */

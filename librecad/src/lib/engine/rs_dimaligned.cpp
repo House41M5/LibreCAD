@@ -285,7 +285,9 @@ void RS_DimAligned::stretch(const RS_Vector& firstCorner,
     if (getMin().isInWindow(firstCorner, secondCorner) &&
             getMax().isInWindow(firstCorner, secondCorner)) {
 
+        // moved as a whole: a text placed by hand stays where it is on the dimension
         move(offset);
+        return;
     }
         else {
                 //RS_Vector v = data.definitionPoint - edata.extensionPoint2;

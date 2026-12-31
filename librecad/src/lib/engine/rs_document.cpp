@@ -26,6 +26,8 @@
 **********************************************************************/
 
 
+#include <unordered_set>
+
 #include "rs_document.h"
 #include "rs_debug.h"
 
@@ -56,3 +58,21 @@ void RS_Document::endUndoCycle()
     RS_Undo::endUndoCycle();
 }
 
+
+/**
+ * The entities among them in one pass. One by one, each removal searched the whole entity list and calculated the
+ * borders of the whole drawing: the first command after undoing the explosion of a large block took a minute.
+ */
+void RS_Document::removeUndoables(const std::vector<RS_Undoable*>& undoables) {
+    std::unordered_set<RS_Entity*> gone;
+    for (RS_Undoable* u: undoables) {
+        if (u && u->undoRtti() == RS2::UndoableEntity) {
+            if (u->isUndone())
+                gone.insert(static_cast<RS_Entity*>(u));
+        } else {
+            removeUndoable(u);
+        }
+    }
+    if (!gone.empty())
+        removeEntities(gone);
+}

@@ -403,19 +403,14 @@ void RS_Polyline::setClosed(bool cl) {
  * Sets the polylines start and endpoint to match the first and last vertex.
  */
 void RS_Polyline::updateEndpoints() {
-        RS_Entity* e1 = firstEntity();
-		if (e1 && e1->isAtomic()) {
-				RS_Vector const& v = e1->getStartpoint();
-                setStartpoint(v);
-        }
-
-		RS_Entity const* e2 = last();
-        if (isClosed()) {
-                e2 = prevEntity();
-        }
-		if (e2 && e2->isAtomic()) {
-				RS_Vector const& v = e2->getEndpoint();
-                setEndpoint(v);
+    const RS_Entity* e1 = first();
+    const RS_Entity* e2 = last();
+    if (e1 && e1->isAtomic()) {
+        setStartpoint(e1->getStartpoint());
+    }
+    if (e2 && e2->isAtomic()) {
+        // closed: the last segment goes back to the start, the last vertex is where it begins
+        setEndpoint(isClosed() && count() > 1 ? e2->getStartpoint() : e2->getEndpoint());
     }
 }
 
@@ -643,6 +638,7 @@ bool RS_Polyline::offset(const RS_Vector& coord, const double& distance){
 
     }
 
+    pnew->updateEndpoints();
     *this = *pnew;
     return true;
 
@@ -711,9 +707,8 @@ void RS_Polyline::moveRef(const RS_Vector& ref, const RS_Vector& offset) {
 
 void RS_Polyline::revertDirection() {
 	RS_EntityContainer::revertDirection();
-	RS_Vector tmp = data.startpoint;
-	data.startpoint = data.endpoint;
-	data.endpoint = tmp;
+	// closed: the start point stays the start point
+	updateEndpoints();
 	// per-vertex widths follow the vertex order: kept only when they are all the same (the order does not matter)
 	if (!data.widths.empty() && std::any_of(data.widths.begin(), data.widths.end(),
 	                                        [&](const auto& w) { return w != data.widths.front(); }))
@@ -724,14 +719,8 @@ void RS_Polyline::stretch(const RS_Vector& firstCorner,
                           const RS_Vector& secondCorner,
                           const RS_Vector& offset) {
 
-    if (data.startpoint.isInWindow(firstCorner, secondCorner)) {
-        data.startpoint.move(offset);
-    }
-    if (data.endpoint.isInWindow(firstCorner, secondCorner)) {
-        data.endpoint.move(offset);
-    }
-
-        RS_EntityContainer::stretch(firstCorner, secondCorner, offset);
+    RS_EntityContainer::stretch(firstCorner, secondCorner, offset);
+    updateEndpoints();
     calculateBorders();
 }
 
@@ -767,6 +756,31 @@ bool RS_Polyline::hasWidth() const {
         return false;
     return std::any_of(data.widths.begin(), data.widths.end(),
                        [](const auto& w) { return w.first > 0. || w.second > 0.; });
+}
+
+void RS_Polyline::setWidthFrom(const RS_Polyline& other) {
+    const auto from = other.data.widths; // other may be this one
+    data.constWidth = other.data.constWidth;
+    data.widths.clear();
+    if (from.empty() || data.constWidth > 0.)
+        return;
+    const double w = from.front().first;
+    if (std::all_of(from.begin(), from.end(), [w](const auto& p) { return p.first == w && p.second == w; }))
+        data.constWidth = w;
+    else if (from.size() == widthVertexCount())
+        data.widths = from;
+}
+
+void RS_Polyline::setWidthFromSplit(const RS_Polyline& other, size_t k, double t) {
+    setWidthFrom(other);
+    const auto& from = other.data.widths;
+    if (data.constWidth > 0. || k == 0 || k > from.size() || from.size() + 1 != widthVertexCount())
+        return;
+    data.widths = from;
+    const auto w = from[k - 1];
+    const double middle = w.first + (w.second - w.first) * t;
+    data.widths[k - 1].second = middle;
+    data.widths.insert(data.widths.begin() + k, {middle, w.second});
 }
 
 std::pair<double, double> RS_Polyline::segmentWidth(size_t k) const {

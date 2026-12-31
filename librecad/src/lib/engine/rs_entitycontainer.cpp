@@ -507,6 +507,20 @@ bool RS_EntityContainer::removeEntity(RS_Entity* entity) {
 
 
 
+void RS_EntityContainer::removeEntities(const std::unordered_set<RS_Entity*>& gone) {
+    const auto firstGone = std::stable_partition(entities.begin(), entities.end(), [&gone](RS_Entity* e) {
+        return gone.count(e) == 0;
+    });
+    if (autoDelete) {
+        std::for_each(firstGone, entities.end(), [](RS_Entity* e) { delete e; });
+    }
+    entities.erase(firstGone, entities.end());
+    if (autoUpdateBorders) {
+        calculateBorders();
+    }
+}
+
+
 /**
  * Erases all entities in this container and resets the borders..
  */

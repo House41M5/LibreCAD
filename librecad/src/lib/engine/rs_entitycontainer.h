@@ -28,6 +28,7 @@
 #ifndef RS_ENTITYCONTAINER_H
 #define RS_ENTITYCONTAINER_H
 
+#include <unordered_set>
 #include <memory>
 #include <vector>
 #include <QList>
@@ -94,6 +95,8 @@ public:
 	virtual void moveEntity(int index, QList<RS_Entity *>& entList);
     virtual void insertEntity(int index, RS_Entity* entity);
     virtual bool removeEntity(RS_Entity* entity);
+    /** removeEntity() for each of them, in one pass over the container */
+    void removeEntities(const std::unordered_set<RS_Entity*>& gone);
 
 	//!
 	//! \brief addRectangle add four lines to form a rectangle by

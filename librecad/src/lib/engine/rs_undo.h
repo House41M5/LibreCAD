@@ -67,6 +67,9 @@ public:
      */
     virtual void removeUndoable(RS_Undoable* u) = 0;
 
+    /** removeUndoable() for many: a document does its entities in one pass */
+    virtual void removeUndoables(const std::vector<RS_Undoable*>& undoables);
+
     /**
 	  *\brief enable/disable redo/undo buttons in main application window
 	  *\author: Dongxu Li
