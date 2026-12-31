@@ -225,7 +225,7 @@ void RS_AtomicEntity::updateDashOffset(RS_Painter& painter, RS_GraphicView& view
         return;
 
     // factor from model space to GUI
-    const double toMm = RS_Units::convert(1., view.getGraphic()->getUnit(), RS2::Millimeter);
+    const double toMm = view.unitToMillimeter();
 
     pen.setDashOffset(patternOffset * toMm);
     painter.setPen(pen);

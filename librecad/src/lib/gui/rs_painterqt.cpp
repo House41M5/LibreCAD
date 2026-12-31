@@ -230,14 +230,9 @@ public:
 
 };
 
-// RAII style saving and restore QPainter states
-class PainterGuard {
-public:
-    PainterGuard(RS_PainterQt& painter):
-        m_painter{painter}
-    {
-        painter.save();
-        // set pen
+// The dashes and their offset for one entity
+void setEntityDashes(RS_PainterQt& painter)
+{
         RS_Pen& rsPen = painter.getRsPen();
         const Qt::PenStyle styleToUse = rsToQtLineType(rsPen.getLineType());
         const bool screenDashes = !rsPen.getScreenPattern().isEmpty();
@@ -255,11 +250,9 @@ public:
         {
             qPen.setStyle(Qt::CustomDashLine);
             qPen.setColor(rsPen.getColor());
-            QVector<qreal> dashPattern = rsToQDashPattern(rsPen.getLineType(),
-                                                          qPen.widthF(),
-                                                          painter.getDpmm());
+            const QVector<qreal>& dashPattern = painter.dashPattern(rsPen.getLineType(), qPen.widthF());
             if (!dashPattern.isEmpty()) {
-                qPen.setDashPattern(std::move(dashPattern));
+                qPen.setDashPattern(dashPattern);
 
                 double dpmm = std::max(painter.getDpmm(), 1e-6);
                 double k = dpmm / std::max(rsPen.getScreenWidth(), 1.);
@@ -280,6 +273,16 @@ public:
             || styleToUse == Qt::CustomDashLine) {
             painter.QPainter::setPen(qPen);
         }
+}
+
+// RAII style saving and restore QPainter states
+class PainterGuard {
+public:
+    PainterGuard(RS_PainterQt& painter):
+        m_painter{painter}
+    {
+        painter.save();
+        setEntityDashes(painter);
     }
 
     ~PainterGuard()
@@ -539,9 +542,20 @@ void RS_PainterQt::drawPoint(const RS_Vector& p, int pdmode, int pdsize) {
  */
 void RS_PainterQt::drawLine(const RS_Vector& p1, const RS_Vector& p2)
 {
-    PainterGuard painterGuard{*this};
+    if (lpen.getLineType() == RS2::NoPen)
+        return;
+    // a solid pen is set already: nothing to save and restore
+    if (isPlainPen()) {
+        QPainter::drawLine(toScreenX(p1.x), toScreenY(p1.y),
+                           toScreenX(p2.x), toScreenY(p2.y));
+        return;
+    }
+    // only the pen changes: put back alone, without the whole state of the painter
+    const QPen before = QPainter::pen();
+    setEntityDashes(*this);
     QPainter::drawLine(toScreenX(p1.x), toScreenY(p1.y),
                        toScreenX(p2.x), toScreenY(p2.y));
+    QPainter::setPen(before);
 }
 
 
@@ -922,6 +936,18 @@ void RS_PainterQt::setPen(const RS_Pen& pen) {
         break;
     }
 
+    PenState state;
+    state.known = true;
+    state.color = lpen.getColor().rgba();
+    state.alpha = pen.getAlpha();
+    state.width = RS_Math::round(lpen.getScreenWidth());
+    state.lineType = lpen.getLineType();
+    state.pattern = lpen.getScreenPattern();
+    state.dashOffset = state.pattern.isEmpty() ? 0. : lpen.dashOffset();
+    if (state == m_penState)
+        return;
+    m_penState = state;
+
     QColor pColor { lpen.getColor() };
 
     pColor.setAlphaF(pen.getAlpha());
@@ -932,9 +958,7 @@ void RS_PainterQt::setPen(const RS_Pen& pen) {
         setScreenDashPattern(p, lpen);
     } else if (p.style() == Qt::CustomDashLine)
     {
-        auto dashPattern = rsToQDashPattern(lpen.getLineType(),
-                                            p.widthF(),
-                                            getDpmm());
+        const QVector<qreal>& dashPattern = this->dashPattern(lpen.getLineType(), p.widthF());
         if (!dashPattern.isEmpty())
             p.setDashPattern(dashPattern);
         else
@@ -945,7 +969,26 @@ void RS_PainterQt::setPen(const RS_Pen& pen) {
     QPainter::setPen(p);
 }
 
+const QVector<double>& RS_PainterQt::dashPattern(RS2::LineType type, double screenWidth)
+{
+    const double dpmm = getDpmm();
+    if (type != m_dashes.type || screenWidth != m_dashes.width || dpmm != m_dashes.dpmm) {
+        m_dashes.type = type;
+        m_dashes.width = screenWidth;
+        m_dashes.dpmm = dpmm;
+        m_dashes.pattern = rsToQDashPattern(type, screenWidth, dpmm);
+    }
+    return m_dashes.pattern;
+}
+
+/** the pen of setPen(const RS_Pen&) draws as it is: no dashes for PainterGuard to work out */
+bool RS_PainterQt::isPlainPen() const
+{
+    return lpen.getScreenPattern().isEmpty() && rsToQtLineType(lpen.getLineType()) == Qt::SolidLine;
+}
+
 void RS_PainterQt::setPen(const RS_Color& color) {
+    m_penState.known = false;
     switch (drawingMode) {
     case RS2::ModeBW:
         lpen.setColor( RS_Color( Qt::black));
@@ -982,6 +1025,7 @@ void RS_PainterQt::setPen(int r, int g, int b) {
 
 void RS_PainterQt::disablePen() {
     lpen = RS_Pen(RS2::FlagInvalid);
+    m_penState.known = false;
     QPainter::setPen(Qt::NoPen);
 }
 

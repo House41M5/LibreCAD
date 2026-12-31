@@ -1212,6 +1212,27 @@ int RS_EntityContainer::findEntity(RS_Entity const* const entity) {
  * @return The point which is closest to 'coord'
  * (one of the vertices)
  */
+namespace {
+/**
+ * A line whose box is farther from a point than minDist: no point of it can be nearer. Asked of each line before
+ * anything else, as the snaps go through the whole drawing at each move of the mouse (kai fork 2026-12-31).
+ * Only lines: the center of an arc is outside its box, and snaps count it.
+ */
+bool isLineFartherThan(const RS_Entity& e, const RS_Vector& coord, double minDist)
+{
+    if (e.rtti() != RS2::EntityLine || !(minDist < RS_MAXDOUBLE))
+        return false;
+    const RS_Vector lo = e.getMin();
+    const RS_Vector hi = e.getMax();
+    // not std::max({...}): MSVC calls a function for it, slower than all the rest here
+    const double dx = coord.x < lo.x ? lo.x - coord.x : coord.x > hi.x ? coord.x - hi.x : 0.;
+    const double dy = coord.y < lo.y ? lo.y - coord.y : coord.y > hi.y ? coord.y - hi.y : 0.;
+    // a little more than minDist: RS_Line takes points RS_TOLERANCE of its length past its ends
+    const double reach = minDist * (1. + 1e-6) + 1e-9 * (hi.x - lo.x + hi.y - lo.y);
+    return dx * dx + dy * dy > reach * reach && !e.isConstruction();
+}
+}
+
 RS_Vector RS_EntityContainer::getNearestEndpoint(const RS_Vector& coord,
                                                  double* dist  )const {
 
@@ -1220,7 +1241,7 @@ RS_Vector RS_EntityContainer::getNearestEndpoint(const RS_Vector& coord,
 
     for (RS_Entity* en: entities){
 
-        if (en->isVisible()
+        if (!isLineFartherThan(*en, coord, minDist) && en->isVisible()
                 && (en->getParent()==nullptr || !en->getParent()->ignoredOnModification())
                 ){//no end point for Insert, text, Dim
 	    double curDist = 0.;                 // currently measured distance
@@ -1343,7 +1364,7 @@ RS_Vector RS_EntityContainer::getNearestMiddle(const RS_Vector& coord,
 
     for(auto en: entities){
 
-        if (en->isVisible()
+        if (!isLineFartherThan(*en, coord, minDist) && en->isVisible()
                 && !en->getParent()->ignoredSnap()
                 ){//no midle point for spline, text, Dim
 	    RS_Vector point = en->getNearestMiddle(coord, &curDist, middlePoints);
@@ -1417,9 +1438,24 @@ RS_Vector RS_EntityContainer::getNearestIntersection(const RS_Vector& coord,
                 firsts.push_back(closestEntity);
             }
         }
+        // RS_Information::getIntersection finds nothing between entities whose boxes are apart: asked first here,
+        // for all of the firsts at once
+        RS_Vector lo = firsts.front()->getMin();
+        RS_Vector hi = firsts.front()->getMax();
+        bool endless = false;
+        for (const RS_Entity* first: firsts) {
+            lo = RS_Vector::minimum(lo, first->getMin());
+            hi = RS_Vector::maximum(hi, first->getMax());
+            endless = endless || first->isConstruction();
+        }
+        const double gap = 2. * RS_TOLERANCE;
         for (RS_Entity* en = firstEntity(RS2::ResolveAllButTextImage);
              en;
              en = nextEntity(RS2::ResolveAllButTextImage)) {
+            if (!endless && (en->getMin().x > hi.x + gap || en->getMax().x < lo.x - gap
+                             || en->getMin().y > hi.y + gap || en->getMax().y < lo.y - gap)
+                && !en->isConstruction())
+                continue;
             if (
                     !en->isVisible()
                     || (en->getParent()->ignoredSnap() && en->getParent()->rtti() != RS2::EntitySpline)
@@ -1553,6 +1589,8 @@ double RS_EntityContainer::getDistanceToPoint(const RS_Vector& coord,
 
     for(auto e: entities){
 
+        if (isLineFartherThan(*e, coord, minDist))
+            continue;
         if (e->isVisible() && (e->getLayer()==nullptr || !e->getLayer()->isLocked())) {
             RS_DEBUG->print("entity: getDistanceToPoint");
             RS_DEBUG->print("entity: %d", e->rtti());

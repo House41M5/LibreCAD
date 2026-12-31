@@ -136,6 +136,23 @@ QVector<double> dxfScreenPattern(const std::vector<double>& pattern, double pxPe
 }
 }
 
+struct RS_GraphicView::DrawPass {
+    RS_Graphic* graphic = nullptr;
+    double unitFactor = 1.;
+    double widthFactor = 1.;
+    double toMillimeter = 1.;
+    double ltscale = 1.;
+    bool hasLineTypes = false;
+    bool hasShapes = false;     // a linetype with shapes or texts: they reach outside the line
+
+    // the last linetype looked up and its dashes on the screen: neighbours in a drawing mostly share them
+    QString name;
+    const RS_Graphic::DxfLineType* lineType = nullptr;
+    const RS_Graphic::DxfLineType* patternOf = nullptr;
+    double patternPixels = 0.;
+    QVector<double> pattern;
+};
+
 /**
  * Constructor.
  */
@@ -1024,7 +1041,23 @@ void RS_GraphicView::drawLayer1(RS_Painter *painter) {
 
 void RS_GraphicView::drawLayer2(RS_Painter *painter)
 {
-	drawEntity(painter, container);	//	Draw all entities.
+	m_drawPass = std::make_unique<DrawPass>(readDrawPass());
+	if (painter->shouldDrawSelected() && m_selectedPassNoted) {
+		for (const SelectedPassEntry& entry: m_selectedPass) {
+			if (entry.handlesOnly)
+				drawHandles(painter, entry.entity);
+			else
+				drawEntity(painter, entry.entity);
+		}
+		m_selectedPassNoted = false;
+	} else {
+		m_selectedPass.clear();
+		m_notingSelected = !painter->shouldDrawSelected() && !isDraftMode();
+		drawEntity(painter, container);	//	Draw all entities.
+		m_selectedPassNoted = m_notingSelected;
+		m_notingSelected = false;
+	}
+	m_drawPass.reset();
 
 	//	If not in print preview, draw the absolute zero reference.
 	//	----------------------------------------------------------
@@ -1085,8 +1118,76 @@ bool insideTextOrHatch(const RS_Entity* e)
 }
 } // namespace
 
+RS_GraphicView::DrawPass RS_GraphicView::readDrawPass() const
+{
+    DrawPass pass;
+    pass.graphic = container != nullptr ? container->getGraphic() : nullptr;
+    if (pass.graphic == nullptr)
+        return pass;
+    const RS2::Unit unit = pass.graphic->getUnit();
+    pass.unitFactor = RS_Units::convert(1.0, RS2::Millimeter, unit);
+    pass.toMillimeter = RS_Units::convert(1.0, unit, RS2::Millimeter);
+    if ((isPrinting() || isPrintPreview()) && pass.graphic->getPaperScale() > RS_TOLERANCE)
+        pass.widthFactor = scaleLineWidth ? pass.graphic->getVariableDouble("$DIMSCALE", 1.0)
+                                          : 1.0 / pass.graphic->getPaperScale();
+    pass.ltscale = pass.graphic->getVariableDouble("$LTSCALE", 1.0);
+    if (pass.ltscale <= 0.)
+        pass.ltscale = 1.;
+    pass.hasLineTypes = !pass.graphic->getDxfLineTypes().empty();
+    for (const RS_Graphic::DxfLineType& lt: pass.graphic->getDxfLineTypes())
+        for (const RS_Graphic::DxfLineTypeElement& el: lt.elements)
+            pass.hasShapes = pass.hasShapes || (el.flags & 6) != 0;
+    return pass;
+}
+
+double RS_GraphicView::unitToMillimeter() const
+{
+    return m_drawPass != nullptr ? m_drawPass->toMillimeter : readDrawPass().toMillimeter;
+}
+
+/** a line with nothing in the view, its width and handles included; false when not sure */
+bool RS_GraphicView::lineOutsideView(const RS_Entity& line) const
+{
+    if (m_drawPass == nullptr || m_drawPass->hasShapes || isPrinting() || line.isConstruction())
+        return false;
+    // the widest pen is 2.11 mm; 16 pixels for the handles
+    const double margin = 16. + toGuiDX(2.11 * m_drawPass->unitFactor * m_drawPass->widthFactor);
+    return toGuiX(line.getMax().x) < -margin || toGuiX(line.getMin().x) > getWidth() + margin
+        || toGuiY(line.getMin().y) < -margin || toGuiY(line.getMax().y) > getHeight() + margin;
+}
+
+namespace {
+/** a container that draws nothing but its parts, each with drawEntity() */
+bool drawnByParts(const RS_Entity* e)
+{
+    if (!e->isContainer())
+        return false;
+    switch (e->rtti()) {
+    case RS2::EntityContainer:
+    case RS2::EntityBlock:
+    case RS2::EntityInsert:
+    case RS2::EntityGraphic:
+    case RS2::EntityHatch:      // lines; a solid one is no container
+    case RS2::EntityDimAligned:
+    case RS2::EntityDimLinear:
+    case RS2::EntityDimRadial:
+    case RS2::EntityDimDiametric:
+    case RS2::EntityDimAngular:
+    case RS2::EntityDimArc:
+    case RS2::EntityDimLeader:
+        return true;
+    default:
+        return false;
+    }
+}
+}
+
 void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& patternOffset)
 {
+    DrawPass ownPass;
+    if (m_drawPass == nullptr)
+        ownPass = readDrawPass();
+    DrawPass& pass = m_drawPass != nullptr ? *m_drawPass : ownPass;
     penShapeLineType.clear();
 	if (draftMode) {
         painter->setPen(RS_Pen(m_colorData->foreground,
@@ -1110,31 +1211,7 @@ void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& p
 	// ------------------------------------------------------------
 	if (!draftMode)
 	{
-		double	uf = 1.0;	// Unit factor.
-		double	wf = 1.0;	// Width factor.
-
-		RS_Graphic* graphic = container->getGraphic();
-
-        if (graphic)
-		{
-			uf = RS_Units::convert(1.0, RS2::Millimeter, graphic->getUnit());
-
-			if ((isPrinting() || isPrintPreview()) &&
-					graphic->getPaperScale() > RS_TOLERANCE )
-			{
-				if (scaleLineWidth)
-				{
-					wf = graphic->getVariableDouble("$DIMSCALE", 1.0);
-				}
-				else
-				{
-					wf = 1.0 / graphic->getPaperScale();
-				}
-
-			}
-        }
-
-        if (pen.getAlpha() == 1.0) pen.setScreenWidth(toGuiDX(w / 100.0 * uf * wf));
+        if (pen.getAlpha() == 1.0) pen.setScreenWidth(toGuiDX(w / 100.0 * pass.unitFactor * pass.widthFactor));
 	}
 	else
 	{
@@ -1160,17 +1237,23 @@ void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& p
     // as AutoCAD draws it, instead of the built-in pattern of fixed screen size. A line drawn here
     // has no name yet: it takes the file's linetype of the name it will be saved under, so it looks
     // the same before and after saving.
-    RS_Graphic* graphic = draftMode ? nullptr : container->getGraphic();
-    if (graphic && !solidAlways && !graphic->getDxfLineTypes().empty()) {
+    if (!draftMode && !solidAlways && pass.hasLineTypes) {
         QString name = pen.getLineTypeName();  // WATERLINE etc. come as SolidLine with their name
         if (name.isEmpty() && pen.getLineType() != RS2::SolidLine)
             name = RS_FilterDXFRW::lineTypeToName(pen.getLineType());
-        const RS_Graphic::DxfLineType* lt = name.isEmpty() ? nullptr : graphic->findDxfLineType(name);
+        if (!name.isEmpty() && name != pass.name) {
+            pass.name = name;
+            pass.lineType = pass.graphic->findDxfLineType(name);
+        }
+        const RS_Graphic::DxfLineType* lt = name.isEmpty() ? nullptr : pass.lineType;
         if (lt) {
-            double ltscale = graphic->getVariableDouble("$LTSCALE", 1.0);
-            if (ltscale <= 0.)
-                ltscale = 1.;
-            QVector<double> screen = dxfScreenPattern(lt->pattern, toGuiDX(ltscale * pen.getLineTypeScale()));
+            const double pixels = toGuiDX(pass.ltscale * pen.getLineTypeScale());
+            if (lt != pass.patternOf || pixels != pass.patternPixels) {
+                pass.pattern = dxfScreenPattern(lt->pattern, pixels);
+                pass.patternOf = lt;
+                pass.patternPixels = pixels;
+            }
+            const QVector<double>& screen = pass.pattern;
             if (screen.isEmpty()) {
                 pen.setLineType(RS2::SolidLine);
             } else {
@@ -1191,7 +1274,7 @@ void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& p
                     shapes = shapes || (el.flags & 6) != 0;     // a shape or a text (GAS_LINE)
                 if (drawnHere && (shapes || !insideTextHatchOrDimension(e))) {
                     penShapeLineType = lt->name;
-                    penShapeScale = ltscale * pen.getLineTypeScale();
+                    penShapeScale = pass.ltscale * pen.getLineTypeScale();
                     pen.setLineType(RS2::NoPen);    // selected / highlighted below: their own pen, over it
                 }
             }
@@ -1290,15 +1373,31 @@ void RS_GraphicView::drawEntity(RS_Painter *painter, RS_Entity* e, double& patte
         toGuiY(e->getMin().y)<0 || toGuiY(e->getMax().y)>getHeight())) {
         return;
     }
+    if (e->rtti() == RS2::EntityLine && lineOutsideView(*e)) {
+        return;
+    }
+
+    // left to the other pass (drawEntityPlain, drawComplexLineType): no pen to work out, only the handles below
+    const bool otherPass = !isDraftMode() && (!e->isContainer() || e->rtti() == RS2::EntityPolyline)
+                           && e->isSelected() != painter->shouldDrawSelected();
+    const bool noting = m_notingSelected;
+    const bool byParts = noting && drawnByParts(e);
+    if (noting && !byParts && (otherPass || (e->isContainer() && e->rtti() != RS2::EntityPolyline))) {
+        // selected, or a container that draws itself in both passes (texts, splines)
+        m_selectedPass.push_back({e, false});
+        m_notingSelected = false;       // not its parts as well
+    }
 
 	// set pen (color):
-    setPenForEntity(painter, e, patternOffset);
+    if (!otherPass)
+        setPenForEntity(painter, e, patternOffset);
     // a file linetype with shapes, drawn after the entity (NoPen): copied now, a container sets the pens of its children
-    const QString shapeLineType = penShapeLineType;
+    const QString shapeLineType = otherPass ? QString{} : penShapeLineType;
     const double shapeScale = penShapeScale;
 
 	//RS_DEBUG->print("draw plain");
-	if (isDraftMode()) {
+	if (otherPass) {
+	} else if (isDraftMode()) {
         switch(e->rtti()){
         case RS2::EntityMText:
         case RS2::EntityText:
@@ -1328,7 +1427,14 @@ void RS_GraphicView::drawEntity(RS_Painter *painter, RS_Entity* e, double& patte
     if (!shapeLineType.isEmpty())
         drawComplexLineType(painter, e, shapeLineType, shapeScale);
 
-	// draw reference points:
+    m_notingSelected = noting;
+    if (byParts && e->isSelected())
+        m_selectedPass.push_back({e, true});
+    drawHandles(painter, e);
+}
+
+/** the reference points of a selected entity */
+void RS_GraphicView::drawHandles(RS_Painter *painter, RS_Entity* e) {
 	if (e->isSelected() && !(isPrinting() || isPrintPreview())) {
 		if (!e->isParentSelected()) {
 			RS_VectorSolutions const& s = e->getRefPoints();
@@ -1350,11 +1456,6 @@ void RS_GraphicView::drawEntity(RS_Painter *painter, RS_Entity* e, double& patte
 			}
 		}
 	}
-
-	//RS_DEBUG->print("draw plain OK");
-
-
-	//RS_DEBUG->print("RS_GraphicView::drawEntity() end");
 }
 
 
@@ -2131,6 +2232,7 @@ void RS_GraphicView::drawDraftSign(RS_Painter *painter)
 void RS_GraphicView::drawOverlay(RS_Painter *painter)
 {
     double patternOffset(0.);
+    m_drawPass = std::make_unique<DrawPass>(readDrawPass());
 
     foreach (auto ec, overlayEntities)
     {
@@ -2140,6 +2242,7 @@ void RS_GraphicView::drawOverlay(RS_Painter *painter)
             e->draw(painter, this, patternOffset);
         }
     }
+    m_drawPass.reset();
 }
 
 RS2::SnapRestriction RS_GraphicView::getSnapRestriction() const

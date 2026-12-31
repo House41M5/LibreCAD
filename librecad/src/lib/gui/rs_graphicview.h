@@ -272,6 +272,8 @@ public:
     virtual void setPenForEntity(RS_Painter *painter, RS_Entity* e, double& patternOffset);
     /** e drawn with a file linetype that has shapes (ZIGZAG ...): dashes, shapes, ends (kai fork 2026-11-24) */
     virtual void drawComplexLineType(RS_Painter *painter, RS_Entity* e, const QString& lineType, double scale);
+    /** drawing unit in millimeters */
+    double unitToMillimeter() const;
     virtual void drawEntityHighlighted(RS_Entity* e, bool highlighted = true);
     virtual RS_Vector getMousePosition() const = 0;
 
@@ -462,6 +464,24 @@ private:
     // entity's), empty if none - the entity gets NoPen and drawEntity draws the linetype (drawComplexLineType)
     QString penShapeLineType;
     double penShapeScale = 1.;
+
+    // What setPenForEntity needs of the drawing and is the same for each entity of one drawing pass: looked up once
+    // per pass (drawLayer2, drawOverlay) instead of by name for each entity (kai fork 2026-12-31)
+    struct DrawPass;
+    std::unique_ptr<DrawPass> m_drawPass;
+    DrawPass readDrawPass() const;
+    bool lineOutsideView(const RS_Entity& line) const;
+
+    // The pass of the selected entities (drawLayer2) needs only these of the drawing, noted in order by the pass of
+    // the unselected ones before it (kai fork 2026-12-31)
+    struct SelectedPassEntry {
+        RS_Entity* entity;
+        bool handlesOnly;       // a selected container: its parts are entries of their own
+    };
+    std::vector<SelectedPassEntry> m_selectedPass;
+    bool m_notingSelected = false;
+    bool m_selectedPassNoted = false;
+    void drawHandles(RS_Painter* painter, RS_Entity* e);
 
     RS2::EntityType typeToSelect = RS2::EntityType::EntityUnknown;
 

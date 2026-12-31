@@ -118,6 +118,34 @@ protected:
     QPainterPath createSplinePoints(const LC_SplinePointsData& data) const;
     QPainterPath createSpline(const RS_Spline& spline, const RS_GraphicView& view) const;
     RS_Pen lpen;
+
+    // what the last setPen(const RS_Pen&) gave QPainter: the same again is not set again (kai fork 2026-12-31)
+    struct PenState {
+        bool known = false;     // false: QPainter's pen was changed another way
+        QRgb color = 0;
+        double alpha = 0.;
+        int width = 0;
+        RS2::LineType lineType = RS2::SolidLine;
+        QVector<double> pattern;
+        double dashOffset = 0.;
+        bool operator == (const PenState& s) const {
+            return known && s.known && color == s.color && alpha == s.alpha && width == s.width
+                && lineType == s.lineType && dashOffset == s.dashOffset && pattern == s.pattern;
+        }
+    } m_penState;
+    bool isPlainPen() const;
+
+public:
+    /** the built-in dashes of a line type for a pen width, in QPen units; the last ones are kept */
+    const QVector<double>& dashPattern(RS2::LineType type, double screenWidth);
+
+private:
+    struct {
+        RS2::LineType type = RS2::NoPen;
+        double width = 0.;
+        double dpmm = 0.;
+        QVector<double> pattern;
+    } m_dashes;
     long rememberX = 0; // Used for the moment because QPainter doesn't support moveTo anymore, thus we need to remember ourselves the moveTo positions
     long rememberY = 0;
 };

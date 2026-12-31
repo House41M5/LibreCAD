@@ -828,6 +828,11 @@ bool RS_Circle::isVisibleInWindow(RS_GraphicView* view) const
 
     RS_Vector vpMin(view->toGraph(0,view->getHeight()));
     RS_Vector vpMax(view->toGraph(view->getWidth(),0));
+    // all of it in the window: no edges to intersect
+    const RS_Vector center = getCenter();
+    const double r = getRadius();
+    if (center.x - r > vpMin.x && center.x + r < vpMax.x && center.y - r > vpMin.y && center.y + r < vpMax.y)
+        return true;
     QPolygonF visualBox(QRectF(vpMin.x,vpMin.y,vpMax.x-vpMin.x, vpMax.y-vpMin.y));
 	std::vector<RS_Vector> vps;
     for(unsigned short i=0;i<4;i++){
