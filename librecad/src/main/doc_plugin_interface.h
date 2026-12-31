@@ -41,6 +41,10 @@ public:
     QString lw2str(enum RS2::LineWidth lw);
     QString intColor2str(int col);
     enum RS2::LineType str2lt(QString s);
+    /** line type of a pen as plugins see it: the drawing's own name if it has one, else the built-in name */
+    QString penLt2str(const RS_Pen& pen);
+    /** sets it from such a name; the name the pen has already changes nothing */
+    void setPenLt(RS_Pen& pen, const QString& name);
     enum RS2::LineWidth str2lw(QString w);
 private:
     QHash<RS2::LineType, QString> lType;

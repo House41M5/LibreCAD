@@ -4,16 +4,25 @@
 //          RS_Graphic::save writes nothing for an unmodified drawing - then every drawing window saves itself through
 //          the public slot QC_MDIWindow::slotFileSave(bool&, bool), and LibreCAD quits 3 s later. The comparison
 //          ignores layer LCTEST. Without the variable the plugin does nothing (its menu entry only adds the point).
+//          LC_TEST_API=<file> as well: before the point, edits through the plugin API the ways plugins call it. A line
+//          of the file is "layer|how|source layer|key=value;..." for the one entity on that layer:
+//            set   updateData() with the given keys only (pidlines)
+//            back  getData(), the given keys changed, all of it to updateData() (circletools)
+//            same  as back, the layer / line type / width / colour from the entity on the source layer (sameprop)
+//            layer the layer's own properties read and written back by their names
 //          Not part of the user's set-up: the test copies the dll into Documents/LibreCAD/plugins for the run and
 //          removes it afterwards.
 #include "lctest.h"
 #include "document_interface.h"
 #include <QAction>
 #include <QApplication>
+#include <QFile>
+#include <QHash>
 #include <QMdiArea>
 #include <QMdiSubWindow>
 #include <QPointF>
 #include <QTimer>
+#include <QVariant>
 #include <cstdio>
 
 static void logLine(const QString &s)
@@ -22,6 +31,58 @@ static void logLine(const QString &s)
         std::fprintf(f, "%s\n", s.toUtf8().constData());
         std::fclose(f);
     }
+}
+
+static void apiEdits(Document_Interface *doc, const QString &list)
+{
+    QFile f(list);
+    if (!f.open(QIODevice::ReadOnly))
+        return logLine(QStringLiteral("api: no list"));
+    QList<Plug_Entity *> all;
+    doc->getAllEntities(&all, true);
+    QHash<QString, Plug_Entity *> on;
+    for (Plug_Entity *pe : all) {
+        QHash<int, QVariant> d;
+        pe->getData(&d);
+        on.insert(d.value(DPI::LAYER).toString(), pe);
+    }
+    const QHash<QString, int> keys{{"layer", DPI::LAYER}, {"ltype", DPI::LTYPE}, {"width", DPI::LWIDTH}, {"color", DPI::COLOR}};
+    int done = 0, lost = 0;
+    for (const QString &row : QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts)) {
+        const QStringList c = row.split('|');
+        if (c.at(1) == QLatin1String("layer")) {
+            const QString keep = doc->getCurrentLayer();
+            int color = 0;
+            QString width, ltype;
+            doc->setLayer(c.at(0));
+            doc->getCurrentLayerProperties(&color, &width, &ltype);
+            doc->setCurrentLayerProperties(color, width, ltype);
+            doc->setLayer(keep);
+            ++done;
+            continue;
+        }
+        Plug_Entity *pe = on.value(c.at(0)), *source = on.value(c.at(2));
+        if (!pe || (c.at(1) == QLatin1String("same") && !source)) {
+            ++lost;
+            continue;
+        }
+        QHash<int, QVariant> d, from;
+        if (c.at(1) != QLatin1String("set"))
+            pe->getData(&d);
+        if (c.at(1) == QLatin1String("same")) {
+            source->getData(&from);
+            for (int k : keys)
+                d.insert(k, from.value(k));
+        }
+        for (const QString &kv : c.at(3).split(';', Qt::SkipEmptyParts)) {
+            const QString k = kv.section('=', 0, 0), v = kv.section('=', 1);
+            d.insert(keys.value(k), k == QLatin1String("color") ? QVariant(v.toInt()) : QVariant(v));
+        }
+        pe->updateData(&d);
+        ++done;
+    }
+    qDeleteAll(all);
+    logLine(QStringLiteral("api: %1 edited, %2 not found").arg(done).arg(lost));
 }
 
 PluginCapabilities LC_Test::getCapabilities() const
@@ -67,6 +128,8 @@ PluginCapabilities LC_Test::getCapabilities() const
 
 void LC_Test::execComm(Document_Interface *doc, QWidget *, QString)
 {
+    if (!qEnvironmentVariableIsEmpty("LC_TEST_API"))
+        apiEdits(doc, qEnvironmentVariable("LC_TEST_API"));
     const QString keep = doc->getCurrentLayer();
     doc->setLayer(QStringLiteral("LCTEST"));
     QPointF p(0, 0);

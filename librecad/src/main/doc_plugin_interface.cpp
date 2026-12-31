@@ -52,6 +52,7 @@
 #include "intern/qc_actiongetent.h"
 #include "rs_math.h"
 #include "rs_debug.h"
+#include "rs_filterdxfrw.h"
 #include "rs_units.h"
 
 convLTW::convLTW(){
@@ -115,6 +116,22 @@ QString convLTW::lw2str(enum RS2::LineWidth lw){
 }
 enum RS2::LineType convLTW::str2lt(QString s){
     return lType.key(s, RS2::LineByLayer);
+}
+QString convLTW::penLt2str(const RS_Pen& pen){
+    return pen.getLineTypeName().isEmpty() ? lt2str(pen.getLineType()) : pen.getLineTypeName();
+}
+void convLTW::setPenLt(RS_Pen& pen, const QString& name){
+    if (name == penLt2str(pen))
+        return;     // given back as it was read: a built-in type without a name of its own here stays too
+    const RS2::LineType builtIn = str2lt(name);
+    if (builtIn != RS2::LineByLayer || name.isEmpty() || name.compare("BYLAYER", Qt::CaseInsensitive) == 0) {
+        pen.setLineType(builtIn);
+        return;
+    }
+    // a linetype of the drawing: the nearest built-in type plus its name, as the DXF reader makes it
+    pen.setLineType(RS_FilterDXFRW::nameToLineType(name));
+    if (pen.getLineType() != RS2::LineByBlock)
+        pen.setLineTypeName(name);
 }
 enum RS2::LineWidth convLTW::str2lw(QString w){
     return lWidth.key(w, RS2::WidthDefault);
@@ -234,7 +251,7 @@ void Plugin_Entity::getData(QHash<int, QVariant> *data){
     RS2::EntityType et = entity->rtti();
     data->insert(DPI::EID, (qulonglong)entity->getId());
     data->insert(DPI::LAYER, entity->getLayer()->getName() );
-    data->insert(DPI::LTYPE, Converter.lt2str(entity->getPen(false).getLineType()) );
+    data->insert(DPI::LTYPE, Converter.penLt2str(entity->getPen(false)) );
     data->insert(DPI::LWIDTH, Converter.lw2str(entity->getPen(false).getWidth()) );
     data->insert(DPI::COLOR, entity->getPen(false).getColor().toIntColor() );
     data->insert(DPI::VISIBLE, (entity->isVisible()) ? 1 : 0 );
@@ -388,7 +405,7 @@ void Plugin_Entity::updateData(QHash<int, QVariant> *data){
     QHash<int, QVariant> hash = *data;
     QString str;
     RS_Vector vec;
-    RS_Pen epen = ec->getPen();
+    RS_Pen epen = ec->getPen(false);    // its own pen: ByLayer / ByBlock stay unless the plugin gives a value
 //    double num;
     if (hash.contains(DPI::LAYER)) {
         str = (hash.take(DPI::LAYER)).toString();
@@ -396,7 +413,7 @@ void Plugin_Entity::updateData(QHash<int, QVariant> *data){
     }
     if (hash.contains(DPI::LTYPE)) {
         str = (hash.take(DPI::LTYPE)).toString();
-        epen.setLineType( Converter.str2lt(str) );
+        Converter.setPenLt(epen, str);
     }
     if (hash.contains(DPI::LWIDTH)) {
         str = (hash.take(DPI::LWIDTH)).toString();
@@ -611,10 +628,8 @@ void Plugin_Entity::updateData(QHash<int, QVariant> *data){
         break;
     case RS2::EntityPolyline: {
         RS_Polyline *pl = static_cast<RS_Polyline*>(ec);
-        if (hash.take(DPI::CLOSEPOLY).toBool()) {
-            pl->setClosed(true);
-        }else{
-            pl->setClosed(false);
+        if (hash.contains(DPI::CLOSEPOLY)) {    // not given: a closed one stays closed
+            pl->setClosed( (hash.take(DPI::CLOSEPOLY)).toBool() );
         }
         break;}
     case RS2::EntityVertex:
@@ -1157,7 +1172,7 @@ void Doc_plugin_interface::getCurrentLayerProperties(int *c, QString *w, QString
     w->clear();
     w->append(Converter.lw2str(pen.getWidth()));
     t->clear();
-    t->append(Converter.lt2str(pen.getLineType()));
+    t->append(Converter.penLt2str(pen));
 }
 
 void Doc_plugin_interface::setCurrentLayerProperties(int c, DPI::LineWidth w, DPI::LineType t){
@@ -1177,7 +1192,10 @@ void Doc_plugin_interface::setCurrentLayerProperties(int c, QString const& w,
 	if (layer) {
         RS_Color co;
         co.fromIntColor(c);
-        RS_Pen pen(co, Converter.str2lw(w), Converter.str2lt(t));
+        RS_Pen pen = layer->getPen();
+        pen.setColor(co);
+        pen.setWidth(Converter.str2lw(w));
+        Converter.setPenLt(pen, t);
 //        RS_Pen pen(RS_Color(c), Converter.str2lw(w), Converter.str2lt(t));
         layer->setPen(pen);
     }
