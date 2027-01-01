@@ -27,6 +27,7 @@
 
 #include<cmath>
 #include<iostream>
+#include<utility>
 
 #include "rs_arc.h"
 #include "rs_constructionline.h"
@@ -51,7 +52,8 @@ RS_DimAngularData::RS_DimAngularData(const RS_DimAngularData &ed):
     definitionPoint1( ed.definitionPoint1),
     definitionPoint2( ed.definitionPoint2),
     definitionPoint3( ed.definitionPoint3),
-    definitionPoint4( ed.definitionPoint4)
+    definitionPoint4( ed.definitionPoint4),
+    threePoints( ed.threePoints)
 {
 }
 
@@ -458,7 +460,7 @@ void RS_DimAngular::calcDimension(void)
                                                              edata.definitionPoint3));
 
     RS_VectorSolutions vs {RS_Information::getIntersection( &dimLine1, &dimLine2, false)};
-    dimCenter = vs.get(0);
+    dimCenter = edata.threePoints ? edata.definitionPoint1 : vs.get(0);
     dimRadius = dimCenter.distanceTo( edata.definitionPoint4);
     dimDirRad = RS_Vector::polar( 1.0, RS_Math::correctAngle( dimCenter.angleTo( edata.definitionPoint4)));
 
@@ -471,88 +473,49 @@ void RS_DimAngular::calcDimension(void)
 }
 
 /**
- * @brief check the dimension and fix non conform values from foreign CAD systems
+ * @brief choose the angle that is measured and the order of its lines
  *
- * check if the radius definition point is on the arc,
- * from line1 to line2 in counter clockwise direction
- * LibreCAD takes care on correct orientation and line order in RS_ActionDimAngular
- * but angular dimensions, created in other CAD software, may fail and must be fixed here
+ * The two lines, endless, make four angles; the dimension is of the one that
+ * holds the point on the arc (DXF 16/26), whichever way the lines run and
+ * whichever comes first. The arc is drawn from line1 to line2 counter clockwise.
+ * An angle of three points has two sides only, the lines end at its vertex.
  */
 void RS_DimAngular::fixDimension(void)
 {
-    if( ! RS_Math::isAngleBetween( dimDirRad.angle(), dimDir2s.angle(), dimDir1s.angle(), false)) {
-        double distance0 {data.definitionPoint.distanceTo( dimCenter)};
-        double distance1 {edata.definitionPoint1.distanceTo( dimCenter)};
-        double distance2 {edata.definitionPoint2.distanceTo( dimCenter)};
-        double distance3 {edata.definitionPoint3.distanceTo( dimCenter)};
-        double  angle0 {0.0};
-        double  angle1 {0.0};
-        double  angle2 {0.0};
-        double  angle3 {0.0};
-        if( RS_TOLERANCE >= distance0) {
-            angle3 = (edata.definitionPoint3 - dimCenter).angle();
-            angle0 = angle3;
+    auto swapLines = [this]() {
+        std::swap( dimLine1, dimLine2);
+        std::swap( dimDir1s, dimDir2s);
+        std::swap( dimDir1e, dimDir2e);
+    };
+    if( edata.threePoints) {
+        if( ! RS_Math::isAngleBetween( dimDirRad.angle(), dimDir1e.angle(), dimDir2e.angle(), false)) {
+            swapLines();
         }
-        else if( RS_TOLERANCE >= distance3) {
-            angle0 = (data.definitionPoint - dimCenter).angle();
-            angle3 = angle0;
-        }
-        else {
-            angle0 = (data.definitionPoint - dimCenter).angle();
-            angle3 = (edata.definitionPoint3 - dimCenter).angle();
-        }
+        return;
+    }
 
-        if( RS_TOLERANCE >= distance1) {
-            angle2 = (edata.definitionPoint2- dimCenter).angle();
-            angle1 = angle2;
-        }
-        else if( RS_TOLERANCE >= distance2) {
-            angle1 = (edata.definitionPoint1 - dimCenter).angle();
-            angle2 = angle1;
-        }
-        else {
-            angle1 = (edata.definitionPoint1 - dimCenter).angle();
-            angle2 = (edata.definitionPoint2 - dimCenter).angle();
-        }
+    const double cross {RS_Vector::crossP( dimDir1e, dimDir2e).z};
+    if( ! dimCenter.valid || RS_TOLERANCE_ANGLE > std::abs( cross)) {
+        return;
+    }
 
-        if( angle2 == angle1
-            && distance2 < distance1
-            && angle0 == angle3
-            && distance0 < distance3) {
-            // revert both lines
-            dimLine1 = RS_ConstructionLine( nullptr,
-                                            RS_ConstructionLineData( dimLine1.getEndpoint(),
-                                                                     dimLine1.getStartpoint()));
-            dimLine2 = RS_ConstructionLine( nullptr,
-                                            RS_ConstructionLineData( dimLine2.getEndpoint(),
-                                                                     dimLine2.getStartpoint()));
+    // the point on the arc = center + along1 * line1 + along2 * line2
+    const double along1 {RS_Vector::crossP( dimDirRad, dimDir2e).z / cross};
+    const double along2 {RS_Vector::crossP( dimDir1e, dimDirRad).z / cross};
+    auto revert = []( RS_ConstructionLine& line, RS_Vector& dirStart, RS_Vector& dirEnd) {
+        line = RS_ConstructionLine( nullptr,
+                                    RS_ConstructionLineData( line.getEndpoint(), line.getStartpoint()));
+        std::swap( dirStart, dirEnd);
+    };
+    if( -RS_TOLERANCE_ANGLE > along1) {
+        revert( dimLine1, dimDir1s, dimDir1e);
+    }
+    if( -RS_TOLERANCE_ANGLE > along2) {
+        revert( dimLine2, dimDir2s, dimDir2e);
+    }
 
-            // and their unit vectors
-            RS_Vector swapDir {dimDir1s};
-            dimDir1s = dimDir1e;
-            dimDir1e = swapDir;
-
-            swapDir = dimDir2s;
-            dimDir2s = dimDir2e;
-            dimDir2e = swapDir;
-        }
-
-        // check again, as the previous revert may have made this condition false
-        if( ! RS_Math::isAngleBetween( dimDirRad.angle(), dimDir2s.angle(), dimDir1s.angle(), false)) {
-            // swap the lines
-            RS_ConstructionLine swapLine {dimLine1};
-            dimLine1 = dimLine2;
-            dimLine2 = swapLine;
-
-            // and their unit vectors
-            RS_Vector swapDir {dimDir1s};
-            dimDir1s = dimDir2s;
-            dimDir2s = swapDir;
-
-            swapDir = dimDir1e;
-            dimDir1e = dimDir2e;
-            dimDir2e = swapDir;
-        }
+    if( 0.0 > RS_Vector::crossP( dimDir1e, dimDir2e).z) {
+        swapLines();
     }
 }
 

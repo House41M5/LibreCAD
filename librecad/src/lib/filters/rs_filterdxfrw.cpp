@@ -1226,13 +1226,13 @@ void RS_FilterDXFRW::addDimAngular3P(const DRW_DimAngular3p* data) {
     RS_DEBUG->print("RS_FilterDXFRW::addDimAngular3P");
 
     RS_DimensionData dimensionData = convDimensionData(data);
+    RS_Vector vertex(data->getVertexPoint().x, data->getVertexPoint().y);
     RS_Vector dp1(data->getFirstLine().x, data->getFirstLine().y);
     RS_Vector dp2(data->getSecondLine().x, data->getSecondLine().y);
-    RS_Vector dp3(data->getVertexPoint().x, data->getVertexPoint().y);
-	RS_Vector dp4 = dimensionData.definitionPoint;
-	dimensionData.definitionPoint = RS_Vector(data->getVertexPoint().x, data->getVertexPoint().y);
 
-    RS_DimAngularData d(dp1, dp2, dp3, dp4);
+    RS_DimAngularData d(vertex, dp1, vertex, dimensionData.definitionPoint);
+    d.threePoints = true;
+    dimensionData.definitionPoint = dp2;
 
     RS_DimAngular* entity = new RS_DimAngular(currentContainer,
                             dimensionData, d);
@@ -2782,14 +2782,13 @@ void RS_FilterDXFRW::writeDimension(RS_Dimension* d) {
         break; }
     case RS2::EntityDimAngular: {
 		RS_DimAngular* da = static_cast<RS_DimAngular*>(d);
-		if (da->getDefinitionPoint3() == da->getData().definitionPoint) {
+        if (da->getEData().threePoints) {
             DRW_DimAngular3p * dd = new DRW_DimAngular3p();
             dim = dd ;
             dim->type = 5+32;
-            dd->setFirstLine(DRW_Coord (da->getDefinitionPoint().x, da->getDefinitionPoint().y, 0.0)); //13
+            dd->setFirstLine(DRW_Coord (da->getDefinitionPoint2().x, da->getDefinitionPoint2().y, 0.0)); //13
             dd->setSecondLine(DRW_Coord (da->getDefinitionPoint().x, da->getDefinitionPoint().y, 0.0)); //14
-            dd->SetVertexPoint(DRW_Coord (da->getDefinitionPoint().x, da->getDefinitionPoint().y, 0.0)); //15
-            dd->setDimPoint(DRW_Coord (da->getDefinitionPoint().x, da->getDefinitionPoint().y, 0.0)); //10
+            dd->SetVertexPoint(DRW_Coord (da->getDefinitionPoint1().x, da->getDefinitionPoint1().y, 0.0)); //15
         } else {
             DRW_DimAngular * dd = new DRW_DimAngular();
             dim = dd ;
@@ -2812,7 +2811,10 @@ void RS_FilterDXFRW::writeDimension(RS_Dimension* d) {
         break; }
     }
     getEntityAttributes(dim, d);
-    dim->setDefPoint(DRW_Coord(d->getDefinitionPoint().x, d->getDefinitionPoint().y, 0));
+    RS_Vector defPoint = d->getDefinitionPoint();
+    if (dim->eType == DRW::DIMANGULAR3P) // its code 10 is the point on the arc
+        defPoint = static_cast<RS_DimAngular*>(d)->getDefinitionPoint4();
+    dim->setDefPoint(DRW_Coord(defPoint.x, defPoint.y, 0));
     dim->setTextPoint(DRW_Coord(d->getMiddleOfText().x, d->getMiddleOfText().y, 0));
     dim->setStyle (d->getStyle().toUtf8().data());
     dim->setAlign (attachmentPoint);

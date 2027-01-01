@@ -122,6 +122,9 @@ protected:
     void calculateAxis(DRW_Coord extPoint);
     //apply extrusion to @extPoint and return data in @point
     void extrudePoint(DRW_Coord extPoint, DRW_Coord *point);
+    // the vertices of a polyline (and its bulges) from the plane of their normal to the page
+    template <class Vertices, class Get, class Set>
+    void extrudeVertices(Vertices& vertices, bool closed, double elevation, const DRW_Coord& normal, Get get, Set set);
     virtual bool parseDwg(DRW::Version version, dwgBuffer *buf, duint32 bs=0)=0;
     //parses dwg common start part to read entity
     virtual bool parseDwg(DRW::Version version, dwgBuffer *buf, dwgBuffer* strBuf, duint32 bs=0);
@@ -728,6 +731,7 @@ public:
         flags = vertexcount = facecount = 0;
         smoothM = smoothN = curvetype = 0;
     }
+    void applyExtrusion() override;
     void addVertex (DRW_Vertex v) {
         std::shared_ptr<DRW_Vertex> vert = std::make_shared<DRW_Vertex>();
         vert->basePoint.x = v.basePoint.x;

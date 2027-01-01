@@ -55,6 +55,7 @@ struct RS_DimAngularData
     RS_Vector definitionPoint3; ///< 2nd line start point, DXF codes 15,25,35
                                 ///< 2nd line end point is in common dim data, DXF codes 10,20,30
     RS_Vector definitionPoint4; ///< dim arc radius point, DXF codes 16,26,36
+    bool threePoints {false};   ///< DXF type 5: both lines run out from the vertex, the angle may exceed 180 degrees
 };
 
 std::ostream& operator << (std::ostream& os, const RS_DimAngularData& dd);

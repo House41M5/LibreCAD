@@ -1124,17 +1124,65 @@ bool DRW_Insert::parseDwg(DRW::Version version, dwgBuffer *buf, duint32 bs){
     return buf->isGood();
 }
 
-void DRW_LWPolyline::applyExtrusion(){
-    if (haveExtrusion) {
-        calculateAxis(extPoint);
-        for (unsigned int i=0; i<vertlist.size(); i++) {
-			auto& vert = vertlist.at(i);
-            DRW_Coord v(vert->x, vert->y, elevation);
-            extrudePoint(extPoint, &v);
-            vert->x = v.x;
-            vert->y = v.y;
-        }
+namespace {
+// The bulge of the arc from one point to the other through a third, its middle as the page shows it. Seen from behind
+// (normal -Z) that is the same arc the other way round, seen from its edge a straight line; in a tilted plane, where
+// the page has a piece of an ellipse, the nearest arc. The vertices stay as many as the file has.
+double bulgeThrough(const DRW_Coord& from, const DRW_Coord& middle, const DRW_Coord& to) {
+    const double dx = to.x - from.x, dy = to.y - from.y;
+    const double square = dx*dx + dy*dy;
+    if (square < 1e-18)
+        return 0.;
+    const double mx = middle.x - (from.x + to.x)/2., my = middle.y - (from.y + to.y)/2.;
+    const double bulge = 2.*(dy*mx - dx*my)/square;
+    return fabs(bulge) < 1e-9 ? 0. : bulge;
+}
+
+// The middle of the arc a bulge makes, in the plane of the polyline
+DRW_Coord arcMiddle(const DRW_Coord& from, const DRW_Coord& to, double bulge) {
+    return {(from.x + to.x + (to.y - from.y)*bulge)/2., (from.y + to.y - (to.x - from.x)*bulge)/2., from.z};
+}
+}
+
+template <class Vertices, class Get, class Set>
+void DRW_Entity::extrudeVertices(Vertices& vertices, bool closed, double elevation, const DRW_Coord& normal,
+                                 Get get, Set set) {
+    if (!haveExtrusion || vertices.empty())
+        return;
+    calculateAxis(normal);
+    std::vector<DRW_Coord> flat, seen;
+    for (const auto& vertex: vertices) {
+        flat.push_back(get(*vertex));
+        flat.back().z = elevation;
+        seen.push_back(flat.back());
+        extrudePoint(normal, &seen.back());
     }
+    const std::size_t size = vertices.size();
+    for (std::size_t i = 0; i < size; ++i) {
+        const std::size_t next = (i + 1) % size;
+        double& bulge = vertices[i]->bulge;
+        if (bulge != 0. && (closed || next != 0)) {
+            DRW_Coord middle = arcMiddle(flat[i], flat[next], bulge);
+            extrudePoint(normal, &middle);
+            bulge = bulgeThrough(seen[i], middle, seen[next]);
+        }
+        set(*vertices[i], seen[i]);
+    }
+}
+
+void DRW_LWPolyline::applyExtrusion(){
+    extrudeVertices(vertlist, flags & 1, elevation, extPoint,
+                    [](const DRW_Vertex2D& v) { return DRW_Coord{v.x, v.y, 0.}; },
+                    [](DRW_Vertex2D& v, const DRW_Coord& to) { v.x = to.x; v.y = to.y; });
+}
+
+void DRW_Polyline::applyExtrusion(){
+    // 3D polylines and meshes have their vertices in world coordinates
+    if (flags & (8 | 16 | 64))
+        return;
+    extrudeVertices(vertlist, flags & 1, basePoint.z, extPoint,
+                    [](const DRW_Vertex& v) { return v.basePoint; },
+                    [](DRW_Vertex& v, const DRW_Coord& to) { v.basePoint = to; });
 }
 
 bool DRW_LWPolyline::parseCode(int code, dxfReader *reader){

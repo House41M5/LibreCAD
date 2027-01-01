@@ -1244,6 +1244,7 @@ bool dxfRW::writeDimension(DRW_Dimension *ent) {
             break; }
         case DRW::DIMANGULAR3P: {
             DRW_DimAngular3p * dd = (DRW_DimAngular3p*)ent;
+            writer->writeString(100, "AcDb3PointAngularDimension");
             writer->writeDouble(13, dd->getFirstLine().x);
             writer->writeDouble(23, dd->getFirstLine().y);
             writer->writeDouble(33, dd->getFirstLine().z);
@@ -2760,6 +2761,8 @@ bool dxfRW::processPolyline() {
             nextentity = reader->getString();
             DRW_DBG(nextentity); DRW_DBG("\n");
             if (nextentity != "VERTEX") {
+                if (applyExt)
+                    pl.applyExtrusion();
                 iface->addPolyline(pl);
                 return true;  //found new entity or ENDSEC, terminate
             }
