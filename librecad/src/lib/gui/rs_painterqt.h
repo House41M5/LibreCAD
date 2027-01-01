@@ -53,6 +53,7 @@ public:
     void drawGridPoint(const RS_Vector& p) override;
     void drawPoint(const RS_Vector& p, int pdmode, int pdsize) override;
     void drawLine(const RS_Vector& p1, const RS_Vector& p2) override;
+    void drawLines(const std::vector<RS_Vector>& ends) override;
     //virtual void drawRect(const RS_Vector& p1, const RS_Vector& p2);
     void fillRect ( const QRectF & rectangle, const RS_Color & color ) override;
     void fillRect ( const QRectF & rectangle, const QBrush & brush ) override;
@@ -103,6 +104,7 @@ public:
     void setPen(const RS_Color& color) override;
     void setPen(int r, int g, int b) override;
     void disablePen() override;
+    bool isPlainPen() const override;
     //virtual void setColor(const QColor& color);
     const QBrush& brush() const override;
     void setBrush(const RS_Color& color) override;
@@ -133,7 +135,6 @@ protected:
                 && lineType == s.lineType && dashOffset == s.dashOffset && pattern == s.pattern;
         }
     } m_penState;
-    bool isPlainPen() const;
 
 public:
     /** the built-in dashes of a line type for a pen width, in QPen units; the last ones are kept */

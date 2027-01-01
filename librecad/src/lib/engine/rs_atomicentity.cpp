@@ -212,6 +212,8 @@ void RS_AtomicEntity::moveSelectedRef(const RS_Vector& ref, const RS_Vector& off
 
 void RS_AtomicEntity::updateDashOffset(RS_Painter& painter, RS_GraphicView& view, double& patternOffset) const
 {
+    if (painter.isPlainPen())
+        return;
     // Adjust dash offset
     RS_Pen pen = painter.getPen();
     if (!pen.getScreenPattern().isEmpty()) {

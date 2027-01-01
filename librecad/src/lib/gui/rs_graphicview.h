@@ -271,6 +271,8 @@ public:
 	virtual void drawEntityPlain(RS_Painter *painter, RS_Entity* e);
 	virtual void drawEntityPlain(RS_Painter *painter, RS_Entity* e, double& patternOffset);
     virtual void setPenForEntity(RS_Painter *painter, RS_Entity* e, double& patternOffset);
+    /** draws the parts of a hatch pattern as drawEntity() does each; false: nothing drawn, not possible here */
+    bool drawHatchPattern(RS_Painter& painter, const RS_EntityContainer& pattern);
     /** e drawn with a file linetype that has shapes (ZIGZAG ...): dashes, shapes, ends (kai fork 2026-11-24) */
     virtual void drawComplexLineType(RS_Painter *painter, RS_Entity* e, const QString& lineType, double scale);
     /** drawing unit in millimeters */
@@ -474,6 +476,7 @@ private:
     std::unique_ptr<DrawPass> m_drawPass;
     DrawPass readDrawPass() const;
     bool lineOutsideView(const RS_Entity& line) const;
+    bool hasLastPen(const RS_Painter& painter, const RS_Entity& e) const;
     bool outsideDrawnParts(const RS_Entity& e) const;
 
     // The pass of the selected entities (drawLayer2) needs only these of the drawing, noted in order by the pass of

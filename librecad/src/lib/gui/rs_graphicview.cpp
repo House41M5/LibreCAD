@@ -151,6 +151,16 @@ struct RS_GraphicView::DrawPass {
     const RS_Graphic::DxfLineType* patternOf = nullptr;
     double patternPixels = 0.;
     QVector<double> pattern;
+
+    // the last entity that got a solid pen, neither selected nor highlighted: the next one with the same parent, layer
+    // and own pen gets the same while nobody else has changed the pen of the painter (the lines of a hatch ...)
+    struct {
+        bool valid = false;
+        unsigned penChanges = 0;
+        const RS_EntityContainer* parent = nullptr;
+        const RS_Layer* layer = nullptr;
+        RS_Pen own;
+    } last;
 };
 
 /**
@@ -1196,6 +1206,59 @@ bool drawnByParts(const RS_Entity* e)
 }
 }
 
+/** the painter still has the pen that setPenForEntity() would work out for e (not selected, not highlighted) */
+bool RS_GraphicView::hasLastPen(const RS_Painter& painter, const RS_Entity& e) const
+{
+    const auto& last = m_drawPass->last;
+    return last.valid && last.penChanges == painter.penChanges() && last.parent == e.getParent()
+        && last.layer == e.getLayer(false) && last.own.isSameAs(e.getOwnPen());
+}
+
+bool RS_GraphicView::drawHatchPattern(RS_Painter& painter, const RS_EntityContainer& pattern)
+{
+    if (m_drawPass == nullptr || isPrinting() || isPrintPreview() || isDraftMode() || painter.shouldDrawSelected()
+        || painter.penChanges() == 0)
+        return false;
+    std::vector<RS_Vector> ends;        // lines that wait, all with the pen the painter has
+    auto drawWaiting = [&]() {
+        if (!ends.empty())
+            painter.drawLines(ends);
+        ends.clear();
+    };
+    const RS_Layer* layer = nullptr;
+    bool frozen = false, first = true;
+    for (RS_Entity* e: pattern) {
+        if (e->rtti() != RS2::EntityLine || e->getFlag(RS2::FlagSelected) || e->isHighlighted() || e->isConstruction()) {
+            drawWaiting();
+            drawEntity(&painter, e);
+            continue;
+        }
+        if (!e->getFlag(RS2::FlagVisible) || e->isUndone())
+            continue;
+        if (first || layer != e->getLayer(false)) {
+            layer = e->getLayer(false);
+            frozen = !e->isVisible();       // what is left of it: the layer, its own or that of the hatch
+            first = false;
+        }
+        if (frozen || lineOutsideView(*e) || (!m_drawnParts.empty() && outsideDrawnParts(*e)))
+            continue;
+        if (!hasLastPen(painter, *e)) {
+            drawWaiting();
+            double patternOffset = 0.;
+            setPenForEntity(&painter, e, patternOffset);
+            if (!m_drawPass->last.valid) {
+                drawEntity(&painter, e);
+                continue;
+            }
+        }
+        const auto* line = static_cast<const RS_Line*>(e);
+        ends.push_back(toGui(line->getStartpoint()));
+        ends.push_back(toGui(line->getEndpoint()));
+    }
+    drawWaiting();
+    return true;
+}
+
 void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& patternOffset)
 {
     DrawPass ownPass;
@@ -1203,6 +1266,11 @@ void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& p
         ownPass = readDrawPass();
     DrawPass& pass = m_drawPass != nullptr ? *m_drawPass : ownPass;
     penShapeLineType.clear();
+    const bool keeps = m_drawPass != nullptr && painter->penChanges() != 0 && !e->getFlag(RS2::FlagSelected)
+                       && !e->isHighlighted();
+    if (keeps && hasLastPen(*painter, *e))
+        return;
+    pass.last.valid = false;
 	if (draftMode) {
         painter->setPen(RS_Pen(m_colorData->foreground,
 							   RS2::Width00, RS2::SolidLine));
@@ -1326,6 +1394,15 @@ void RS_GraphicView::setPenForEntity(RS_Painter *painter,RS_Entity *e, double& p
 	}
 
 	painter->setPen(pen);
+
+    // a dashed one differs with the kind of the entity and where its dashes begin
+    if (keeps && penShapeLineType.isEmpty() && painter->isPlainPen()) {
+        pass.last.valid = true;
+        pass.last.penChanges = painter->penChanges();
+        pass.last.parent = e->getParent();
+        pass.last.layer = e->getLayer(false);
+        pass.last.own = e->getOwnPen();
+    }
 }
 
 

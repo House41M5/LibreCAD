@@ -2056,6 +2056,9 @@ void RS_EntityContainer::draw(RS_Painter* painter, RS_GraphicView* view, double&
 {
     if (painter == nullptr || view == nullptr)
         return;
+    if (rtti() == RS2::EntityContainer && getParent() != nullptr && getParent()->rtti() == RS2::EntityHatch
+        && view->drawHatchPattern(*painter, *this))
+        return;
 
     foreach (auto* e, entities)
         view->drawEntity(painter, e);

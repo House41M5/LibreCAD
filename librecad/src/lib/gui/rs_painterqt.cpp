@@ -563,6 +563,20 @@ void RS_PainterQt::drawLine(const RS_Vector& p1, const RS_Vector& p2)
 
 
 
+void RS_PainterQt::drawLines(const std::vector<RS_Vector>& ends)
+{
+    // wider than a pixel: Qt would fill the outline of all of them at once
+    if (!isPlainPen() || QPainter::pen().widthF() > 1.) {
+        RS_Painter::drawLines(ends);
+        return;
+    }
+    QVector<QLine> lines;
+    lines.reserve(int(ends.size() / 2));
+    for (size_t i = 1; i < ends.size(); i += 2)
+        lines.append(QLine(toScreenX(ends[i - 1].x), toScreenY(ends[i - 1].y), toScreenX(ends[i].x), toScreenY(ends[i].y)));
+    QPainter::drawLines(lines);
+}
+
 /**
  * Draws a rectangle with corners p1, p2.
  */
@@ -947,6 +961,7 @@ void RS_PainterQt::setPen(const RS_Pen& pen) {
     if (state == m_penState)
         return;
     m_penState = state;
+    ++m_penChanges;
 
     QColor pColor { lpen.getColor() };
 
@@ -989,6 +1004,7 @@ bool RS_PainterQt::isPlainPen() const
 
 void RS_PainterQt::setPen(const RS_Color& color) {
     m_penState.known = false;
+    ++m_penChanges;
     switch (drawingMode) {
     case RS2::ModeBW:
         lpen.setColor( RS_Color( Qt::black));
@@ -1026,6 +1042,7 @@ void RS_PainterQt::setPen(int r, int g, int b) {
 void RS_PainterQt::disablePen() {
     lpen = RS_Pen(RS2::FlagInvalid);
     m_penState.known = false;
+    ++m_penChanges;
     QPainter::setPen(Qt::NoPen);
 }
 

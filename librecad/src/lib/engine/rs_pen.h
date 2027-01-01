@@ -159,6 +159,13 @@ public:
         return (lineType==p.lineType && width==p.width && color==p.color);
     }
 
+    /** all of it the same, not only what operator == compares */
+    bool isSameAs(const RS_Pen& p) const {
+        return lineType == p.lineType && width == p.width && color == p.color && getFlags() == p.getFlags()
+            && alpha == p.alpha && lineTypeScale == p.lineTypeScale && screenWidth == p.screenWidth
+            && lineTypeName == p.lineTypeName && screenPattern == p.screenPattern;
+    }
+
     bool operator != (const RS_Pen& p) const {
         return !(*this==p);
     }

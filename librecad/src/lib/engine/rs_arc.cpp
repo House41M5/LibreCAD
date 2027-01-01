@@ -915,7 +915,11 @@ void RS_Arc::draw(RS_Painter* painter, RS_GraphicView* view,
     std::vector<double> crossPoints;
 
     double baseAngle=isReversed()?getAngle2():getAngle1();
-    for(unsigned short i=0;i<4;i++){
+    // well inside the view: it cannot cross the border
+    const double pixel = view->toGraphDX(1);
+    const bool inside = getMin().x > vpMin.x + pixel && getMin().y > vpMin.y + pixel
+                        && getMax().x < vpMax.x - pixel && getMax().y < vpMax.y - pixel;
+    for(unsigned short i=0;i<4 && !inside;i++){
 		RS_Line line{vertex.at(i),vertex.at((i+1)%4)};
 		auto vpIts=RS_Information::getIntersection(
                     static_cast<RS_Entity*>(this),

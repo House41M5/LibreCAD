@@ -28,6 +28,7 @@
 #ifndef RS_PAINTER_H
 #define RS_PAINTER_H
 
+#include <vector>
 #include <Qt>
 
 #include "rs.h"
@@ -98,6 +99,11 @@ public:
     virtual void drawGridPoint(const RS_Vector& p) = 0;
     virtual void drawPoint(const RS_Vector& p, int pdmode, int pdsize) = 0;
     virtual void drawLine(const RS_Vector& p1, const RS_Vector& p2) = 0;
+    /** lines with the pen as it is, two points each, in this order */
+    virtual void drawLines(const std::vector<RS_Vector>& ends) {
+        for (size_t i = 1; i < ends.size(); i += 2)
+            drawLine(ends[i - 1], ends[i]);
+    }
     virtual void drawRect(const RS_Vector& p1, const RS_Vector& p2);
 
     /**
@@ -154,6 +160,14 @@ public:
     virtual void setPen(const RS_Color& color) = 0;
     virtual void setPen(int r, int g, int b) = 0;
     virtual void disablePen() = 0;
+    /** the pen draws solid lines: no dashes to go on with from one entity to the next */
+    virtual bool isPlainPen() const {
+        return false;
+    }
+    /** goes up with each change of the pen: the same number, the same pen; 0: the painter does not count */
+    unsigned penChanges() const {
+        return m_penChanges;
+    }
     virtual const QBrush& brush() const = 0;
     virtual void setBrush(const RS_Color& color) = 0;
     virtual void setBrush(const QBrush& color) = 0;
@@ -200,6 +214,7 @@ protected:
 
     // When set to true, only selected entities should be drawn
     bool drawSelectedEntities = false;
+    unsigned m_penChanges = 0;
 
 
 };

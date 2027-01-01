@@ -159,6 +159,10 @@ public:
 
     void setPenToActive();
     RS_Pen getPen(bool resolve = true) const;
+    /** the pen of the entity itself, not resolved and not copied */
+    const RS_Pen& getOwnPen() const {
+        return pen;
+    }
 
     /**
      * Must be overwritten to return true if an entity type
