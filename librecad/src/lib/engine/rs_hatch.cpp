@@ -588,6 +588,18 @@ void RS_Hatch::draw(RS_Painter* painter, RS_GraphicView* view, double& /*pattern
     QPainterPath path;
     QList<QPolygon> paClosed;
     QPolygon pa;
+    // kai fork: a contour ends where its last edge meets its first in the drawing. On screen alone (first == last
+    // pixel) a loop of a pixel or two, or one with an arc rounded a pixel off, stayed open and its points went into
+    // the next loop: wedges left out of the fill (or filled) on a hatch with many islands, zoomed out
+    RS_Vector contourStart(false);
+    auto endContour = [&paClosed, &pa]() {
+        if (pa.size() > 2) {
+            if (pa.first() != pa.last())
+                pa << pa.first();
+            paClosed << pa;
+        }
+        pa.clear();
+    };
 
     if (needOptimization==true) {
         foreach (auto l, entities){
@@ -611,6 +623,8 @@ void RS_Hatch::draw(RS_Painter* painter, RS_GraphicView* view, double& /*pattern
             for(auto e: *loop){
 
                 e->setLayer(getLayer());
+                if (pa.isEmpty())
+                    contourStart = e->getStartpoint();
                 switch (e->rtti()) {
                 case RS2::EntityLine: {
                     QPoint pt1(RS_Math::round(view->toGuiX(e->getStartpoint().x)),
@@ -680,20 +694,15 @@ void RS_Hatch::draw(RS_Painter* painter, RS_GraphicView* view, double& /*pattern
                     break;
                 }
 
-                if( pa.size()>2 && pa.first() == pa.last()) {
-                    paClosed<<pa;
-                    pa.clear();
-                }
-
+                if ((pa.size() > 2 && pa.first() == pa.last())
+                    || (!pa.isEmpty() && contourStart.valid && e->getEndpoint().valid
+                        && e->getEndpoint().distanceTo(contourStart) < 1e-6))
+                    endContour();
             }
+            endContour();  // nothing goes over into the next loop
 
         }
     }
-    if(pa.size()>2){
-        pa<<pa.first();
-        paClosed<<pa;
-    }
-
     for(auto& p:paClosed){
         path.addPolygon(p);
     }

@@ -53,10 +53,20 @@
 
 namespace {
 
-// Points closer than this are one vertex. Below the contourTolerance (5e-7) of RS_EntityContainer::optimizeContours,
-// so the loops given to RS_Hatch always chain (two arcs meeting at a vertex are each <= kTol off it); well above the
-// error of computed intersections (~1e-9 at coordinates of 1e6 - DWG site plans).
-constexpr double kTol = 2e-7;
+// Points closer than this are one vertex; set for each drawing by setTol(). 2e-7 at least: well above the error of
+// computed intersections (~1e-9 at coordinates of 1e6 - DWG site plans). Else a millionth of the drawing's size, 0.01
+// at most: about half of the real drawings tried have ends that miss each other by 1e-6 to 0.01, which no zoom a user
+// has shows, and the area "leaked" or had no boundary. Loops are made from the vertices (makeLoop), so they chain
+// within the contourTolerance (5e-7) of RS_EntityContainer::optimizeContours whatever kTol is.
+constexpr double kTolMin = 2e-7, kTolMax = 0.01;
+double kTol = kTolMin;
+
+void setTol(const RS_EntityContainer* container)
+{
+    const RS_Vector size = container->getMax() - container->getMin();
+    const double most = std::max(size.x, size.y);
+    kTol = std::isfinite(most) ? std::min(kTolMax, std::max(kTolMin, most * 1e-6)) : kTolMin;
+}
 constexpr double kTwoPi = 2. * M_PI;
 constexpr size_t kMaxPieces = 200000;  // more on screen than this: ask to zoom in
 
@@ -631,6 +641,13 @@ std::vector<std::vector<int>> loopsOf(const Graph& g, const std::vector<int>& c)
     return loops;
 }
 
+// centre of the arc from s to t that turns by sw (an arc's ends moved to the vertices: its own centre no longer fits)
+RS_Vector centreOf(const RS_Vector& s, const RS_Vector& t, double sw)
+{
+    const RS_Vector half = (t - s) * 0.5;
+    return s + half + RS_Vector(-half.y, half.x) * (1. / std::tan(sw / 2.));
+}
+
 // a loop as hatch boundary entities, or nullptr when its pieces do not meet end to end within 4e-7 (RS_Hatch's
 // optimizeContours would reject it: contourTolerance 5e-7)
 // (not "emit": a Qt macro once a Qt header is in - the build broke on that name)
@@ -646,10 +663,17 @@ RS_EntityContainer* makeLoop(const Graph& g, const std::vector<int>& loop, RS_Ha
         const RS_Vector& s = g.V.pts[g.from(h)];
         const RS_Vector& t = g.V.pts[g.to(h)];
         RS_Entity* x = nullptr;
-        if (!e.arc)
+        if (!e.arc) {
             x = new RS_Line(box, RS_LineData(s, t));
-        else
-            x = new RS_Arc(box, RS_ArcData(e.c, e.r, (s - e.c).angle(), (t - e.c).angle(), g.sweep(h) < 0.));
+        } else {
+            RS_Vector c = e.c;
+            double radius = e.r;
+            if (std::abs(s.distanceTo(c) - radius) > 1e-8 || std::abs(t.distanceTo(c) - radius) > 1e-8) {
+                c = centreOf(s, t, g.sweep(h));
+                radius = s.distanceTo(c);
+            }
+            x = new RS_Arc(box, RS_ArcData(c, radius, (s - c).angle(), (t - c).angle(), g.sweep(h) < 0.));
+        }
         x->setPen(RS_Pen(RS2::FlagInvalid));
         box->addEntity(x);
         // start point = s, end point = t for arcs either way (RS_Arc: start at angle1, end at angle2)
@@ -682,6 +706,7 @@ bool LC_HatchPick::addLoops(RS_EntityContainer* container, const RS_Vector& p, c
     if (container == nullptr || hatch == nullptr)
         return false;
 
+    setTol(container);
     Collector col;
     col.vMin = RS_Vector(std::min(vMin.x, vMax.x), std::min(vMin.y, vMax.y));
     col.vMax = RS_Vector(std::max(vMin.x, vMax.x), std::max(vMin.y, vMax.y));
