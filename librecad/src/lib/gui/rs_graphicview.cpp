@@ -1146,6 +1146,19 @@ double RS_GraphicView::unitToMillimeter() const
 }
 
 /** a line with nothing in the view, its width and handles included; false when not sure */
+bool RS_GraphicView::outsideDrawnParts(const RS_Entity& e) const
+{
+    if (m_drawPass == nullptr || m_drawPass->hasShapes || isPrinting() || e.isConstruction())
+        return false;
+    const double margin = 16. + toGuiDX(2.11 * m_drawPass->unitFactor * m_drawPass->widthFactor);
+    const double left = toGuiX(e.getMin().x) - margin, right = toGuiX(e.getMax().x) + margin;
+    const double top = toGuiY(e.getMax().y) - margin, bottom = toGuiY(e.getMin().y) + margin;
+    for (const QRect& part: m_drawnParts)
+        if (right >= part.left() && left <= part.right() && bottom >= part.top() && top <= part.bottom())
+            return false;
+    return true;
+}
+
 bool RS_GraphicView::lineOutsideView(const RS_Entity& line) const
 {
     if (m_drawPass == nullptr || m_drawPass->hasShapes || isPrinting() || line.isConstruction())
@@ -1374,6 +1387,9 @@ void RS_GraphicView::drawEntity(RS_Painter *painter, RS_Entity* e, double& patte
         return;
     }
     if (e->rtti() == RS2::EntityLine && lineOutsideView(*e)) {
+        return;
+    }
+    if (!m_drawnParts.empty() && e->rtti() != RS2::EntityGraphic && outsideDrawnParts(*e)) {
         return;
     }
 

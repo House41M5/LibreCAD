@@ -28,6 +28,8 @@
 #define QG_GRAPHICVIEW_H
 
 #include <QWidget>
+#include <QRegion>
+#include <QTimer>
 
 #include "rs_blocklistlistener.h"
 #include "rs_graphicview.h"
@@ -59,6 +61,7 @@ public:
 	int getWidth() const override;
 	int getHeight() const override;
 	void redraw(RS2::RedrawMethod method=RS2::RedrawAll) override;
+	void zoomPan(int dx, int dy) override;
 	void adjustOffsetControls() override;
 	void adjustZoomControls() override;
 	void setBackground(const RS_Color& bg) override;
@@ -171,6 +174,20 @@ private:
     bool isAutoPan(QMouseEvent* e) const;
     struct AutoPanData;
     std::unique_ptr<AutoPanData> m_panData;
+
+    // Moving the view: the picture of the drawing is moved and only what comes in is drawn. When the view rests, all
+    // is drawn once more, as the dashes of a line cut at the border start anew there.
+    struct DrawnView {
+        int offsetX = 0;
+        int offsetY = 0;
+        double factorX = 0.;
+        double factorY = 0.;
+        bool valid = false;
+    };
+    DrawnView m_drawnView;                  // where PixmapLayer2 was drawn for
+    bool m_onlyMoved = false;               // nothing but zoomPan() asked for the next drawing
+    std::unique_ptr<QTimer> m_moveRests;
+    QRegion movedPicture();
 
 
 signals:

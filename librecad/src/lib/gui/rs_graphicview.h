@@ -33,6 +33,7 @@
 #include <vector>
 
 #include <QMap>
+#include <QRect>
 #include <QWidget>
 
 #include "lc_rect.h"
@@ -423,6 +424,8 @@ protected:
 	bool deleteMode=false;
 
     LC_Rect view_rect;
+    /** drawLayer2() may leave out what is not in one of these (pixels); empty: everything in the view is drawn */
+    std::vector<QRect> m_drawnParts;
 
 private:
 
@@ -471,6 +474,7 @@ private:
     std::unique_ptr<DrawPass> m_drawPass;
     DrawPass readDrawPass() const;
     bool lineOutsideView(const RS_Entity& line) const;
+    bool outsideDrawnParts(const RS_Entity& e) const;
 
     // The pass of the selected entities (drawLayer2) needs only these of the drawing, noted in order by the pass of
     // the unselected ones before it (kai fork 2026-12-31)

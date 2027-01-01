@@ -287,6 +287,11 @@ QG_GraphicView::QG_GraphicView(QWidget* parent, Qt::WindowFlags f, RS_Document* 
     setAttribute(Qt::WA_NoMousePropagation);
 
     view_rect = LC_Rect(toGraph(0, 0), toGraph(getWidth(), getHeight()));
+
+    m_moveRests = std::make_unique<QTimer>();
+    m_moveRests->setSingleShot(true);
+    m_moveRests->setInterval(150);
+    connect(m_moveRests.get(), &QTimer::timeout, this, [this]() { redraw(RS2::RedrawDrawing); });
 }
 
 
@@ -434,6 +439,8 @@ void QG_GraphicView::updateGridStatusWidget(QString text)
  */
 void QG_GraphicView::redraw(RS2::RedrawMethod method) {
         redrawMethod=(RS2::RedrawMethod ) (redrawMethod | method);
+        if (method & RS2::RedrawDrawing)
+            m_onlyMoved = false;
         update(); // Paint when reeady to pain
 //	repaint(); //Paint immediate
 }
@@ -1114,6 +1121,7 @@ void QG_GraphicView::getPixmapForView(std::unique_ptr<QPixmap>& pm)
     if(pm && pm->size()==s0)
         return;
     pm.reset(new QPixmap(getWidth(), getHeight()));
+    m_drawnView.valid = false;
 }
 
 void QG_GraphicView::layerActivated(RS_Layer *layer) {
@@ -1172,6 +1180,34 @@ void QG_GraphicView::layerActivated(RS_Layer *layer) {
  * usually that's very fast since we only paint the buffer we
  * have from the last call..
  */
+void QG_GraphicView::zoomPan(int dx, int dy)
+{
+    const bool onlyMoved = m_onlyMoved || !(redrawMethod & RS2::RedrawDrawing);
+    RS_GraphicView::zoomPan(dx, dy);        // asks for a redraw of all
+    m_onlyMoved = onlyMoved;
+}
+
+/**
+ * Moves the picture of the drawing to where the view is now.
+ * @return what is left to draw: everything, when the picture cannot be used
+ */
+QRegion QG_GraphicView::movedPicture()
+{
+    const QRect all = PixmapLayer2->rect();
+    const DrawnView now{getOffsetX(), getOffsetY(), getFactor().x, getFactor().y, true};
+    const DrawnView before = m_drawnView;
+    const bool usable = m_onlyMoved && before.valid && !isPrintPreview()
+                        && before.factorX == now.factorX && before.factorY == now.factorY;
+    m_drawnView = now;
+    m_onlyMoved = false;
+    const QPoint by(now.offsetX - before.offsetX, before.offsetY - now.offsetY);
+    if (!usable || std::abs(by.x()) >= all.width() / 2 || std::abs(by.y()) >= all.height() / 2)
+        return all;
+    if (!by.isNull())
+        PixmapLayer2->scroll(by.x(), by.y(), all);
+    return QRegion(all).subtracted(all.translated(by));
+}
+
 void QG_GraphicView::paintEvent(QPaintEvent *)
 {
 
@@ -1194,8 +1230,24 @@ void QG_GraphicView::paintEvent(QPaintEvent *)
         view_rect = LC_Rect(toGraph(0, 0),
                             toGraph(getWidth(), getHeight()));
         // DRaw layer 2
-        PixmapLayer2->fill(Qt::transparent);
+        const QRegion toDraw = movedPicture();
+        const bool moved = toDraw != QRegion(PixmapLayer2->rect());
+        // texts as texts also while the view is dragged: most of them are in the picture already
+        const bool wasPanning = isPanning();
+        setPanning(false);
+        if (!moved)
+            PixmapLayer2->fill(Qt::transparent);
         RS_PainterQt painter2(PixmapLayer2.get());
+        if (moved) {
+            painter2.setClipRegion(toDraw);
+            painter2.setCompositionMode(QPainter::CompositionMode_Source);
+            painter2.QPainter::fillRect(PixmapLayer2->rect(), QColor(Qt::transparent));
+            painter2.setCompositionMode(QPainter::CompositionMode_SourceOver);
+            m_drawnParts.assign(toDraw.begin(), toDraw.end());
+            m_moveRests->start();
+        } else {
+            m_moveRests->stop();
+        }
         if (antialiasing)
         {
             painter2.setRenderHint(QPainter::Antialiasing);
@@ -1206,6 +1258,8 @@ void QG_GraphicView::paintEvent(QPaintEvent *)
         painter2.setDrawSelectedOnly(true);
         drawLayer2((RS_Painter*)&painter2);
         painter2.end();
+        m_drawnParts.clear();
+        setPanning(wasPanning);
     }
 
     if (redrawMethod & RS2::RedrawOverlay)
