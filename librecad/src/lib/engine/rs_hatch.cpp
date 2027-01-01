@@ -23,6 +23,9 @@
 ** This copyright notice MUST APPEAR in all copies of the script!
 **
 **********************************************************************/
+#include <vector>
+#include <utility>
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -80,6 +83,236 @@ void pr(RS_EntityContainer* loop)
 }
 }
 
+
+namespace {
+
+/**
+ * kai fork: the contour of a hatch, to cut pattern lines with. The cutting before (RS_Information::getIntersection +
+ * isPointInsideContour, which shoots a ray along +x) went wrong where a pattern line touches an arc or goes through a
+ * corner, and where the ray does: lines sticking out of the contour, lines missing beside round islands.
+ * Here a cut too many does no harm (each piece is tested by itself), and the ray is turned until it is clear of every
+ * corner and tangent.
+ */
+class HatchContour {
+public:
+    explicit HatchContour(const RS_Hatch& hatch)
+    {
+        for (RS_Entity* loop : hatch) {
+            if (loop == nullptr || loop->rtti() != RS2::EntityContainer)
+                continue;
+            for (RS_Entity* e : *static_cast<RS_EntityContainer*>(loop))
+                if (e != nullptr)
+                    add(e);
+        }
+    }
+
+    // false: an entity of a kind not known here is in it
+    bool isUsable() const { return m_usable && !m_edges.empty(); }
+
+    // what is inside of the line from s to e, in order; pieces that meet are one
+    std::vector<std::pair<RS_Vector, RS_Vector>> trim(const RS_Vector& s, const RS_Vector& e) const
+    {
+        std::vector<std::pair<RS_Vector, RS_Vector>> kept;
+        const RS_Vector d = e - s;
+        const double length = d.magnitude();
+        if (length < c_near)
+            return kept;
+        std::vector<double> at{0., length};
+        for (const Edge& edge : m_edges)
+            cut(edge, s, d / length, length, at);
+        std::sort(at.begin(), at.end());
+        double from = 0., to = -1.;  // the piece being put together, from > to: none
+        for (size_t i = 1; i < at.size(); ++i) {
+            if (at[i] - at[i - 1] < c_near)
+                continue;
+            if (isInside(s + d * ((at[i] + at[i - 1]) / 2. / length))) {
+                if (to < from || at[i - 1] - to > 2. * c_near) {
+                    if (to > from)
+                        kept.emplace_back(s + d * (from / length), s + d * (to / length));
+                    from = at[i - 1];
+                }
+                to = at[i];
+            }
+        }
+        if (to > from)
+            kept.emplace_back(s + d * (from / length), s + d * (to / length));
+        return kept;
+    }
+
+    // even-odd; a point on the contour is inside
+    bool isInside(const RS_Vector& p) const
+    {
+        bool in = false;
+        for (double angle : {0.7391, 2.3187, 4.0163, 5.5297, 1.4642}) {  // none along what is drawn
+            bool sure = true;
+            in = false;
+            const RS_Vector u(angle), n(-u.y, u.x);
+            for (const Edge& e : m_edges) {
+                if (!e.arc) {
+                    const RS_Vector a = e.a - p, b = e.b - p;
+                    const double ya = RS_Vector::dotP(a, n), yb = RS_Vector::dotP(b, n);
+                    const double xa = RS_Vector::dotP(a, u), xb = RS_Vector::dotP(b, u);
+                    if (std::max(xa, xb) < -c_near)
+                        continue;
+                    if (std::abs(ya) < c_near || std::abs(yb) < c_near)
+                        sure = false;
+                    if ((ya > 0.) == (yb > 0.))
+                        continue;
+                    const double x = xa - (xb - xa) * ya / (yb - ya);
+                    if (std::abs(x) < c_near)
+                        return true;
+                    in ^= x > 0.;
+                    continue;
+                }
+                const RS_Vector c = e.c - p;
+                const double yc = RS_Vector::dotP(c, n), xc = RS_Vector::dotP(c, u);
+                if (xc + e.r < -c_near || std::abs(yc) > e.r + c_near)
+                    continue;
+                if (e.r - std::abs(yc) < c_near) {
+                    sure = false;
+                    continue;
+                }
+                const double half = std::sqrt(e.r * e.r - yc * yc);
+                for (double x : {xc - half, xc + half}) {
+                    if (x < -c_near)
+                        continue;
+                    const double t = e.turn((u * x - c).angle());
+                    if (e.nearEnd(t))
+                        sure = false;
+                    if (t > e.sweep)
+                        continue;
+                    if (std::abs(x) < c_near)
+                        return true;
+                    in = !in;
+                }
+            }
+            if (sure)
+                break;
+        }
+        return in;
+    }
+
+private:
+    static constexpr double c_near = 1e-6;  // above the gaps a closed contour may have (5e-7)
+
+    struct Edge {
+        bool arc = false;
+        RS_Vector a, b;  // line
+        RS_Vector c;     // arc: counter-clockwise from start, by sweep
+        double r = 0., start = 0., sweep = 0.;
+        RS_Vector lo, hi;
+
+        double turn(double angle) const { return RS_Math::correctAngle(angle - start); }
+        bool nearEnd(double t) const
+        {
+            return sweep < 2. * M_PI - 1e-9
+                   && std::min({std::abs(t - sweep), t, 2. * M_PI - t}) * r < c_near;
+        }
+    };
+
+    void addLine(const RS_Vector& a, const RS_Vector& b)
+    {
+        Edge e;
+        e.a = a;
+        e.b = b;
+        e.lo = RS_Vector(std::min(a.x, b.x), std::min(a.y, b.y));
+        e.hi = RS_Vector(std::max(a.x, b.x), std::max(a.y, b.y));
+        m_edges.push_back(e);
+    }
+
+    void addArc(const RS_Vector& c, double r, double start, double sweep)
+    {
+        Edge e;
+        e.arc = true;
+        e.c = c;
+        e.r = r;
+        e.start = start;
+        e.sweep = sweep;
+        e.lo = c - RS_Vector(r, r);
+        e.hi = c + RS_Vector(r, r);
+        m_edges.push_back(e);
+    }
+
+    void add(RS_Entity* entity)
+    {
+        switch (entity->rtti()) {
+        case RS2::EntityLine:
+            addLine(entity->getStartpoint(), entity->getEndpoint());
+            break;
+        case RS2::EntityArc: {
+            const auto* arc = static_cast<RS_Arc*>(entity);
+            const double a1 = arc->isReversed() ? arc->getAngle2() : arc->getAngle1();
+            const double a2 = arc->isReversed() ? arc->getAngle1() : arc->getAngle2();
+            const double sweep = RS_Math::correctAngle(a2 - a1);
+            addArc(arc->getCenter(), arc->getRadius(), a1, sweep < 1e-12 ? 2. * M_PI : sweep);
+            break;
+        }
+        case RS2::EntityCircle: {
+            const auto* circle = static_cast<RS_Circle*>(entity);
+            addArc(circle->getCenter(), circle->getRadius(), 0., 2. * M_PI);
+            break;
+        }
+        case RS2::EntityEllipse: {  // chords, off by 2.4e-6 of the radius at most
+            auto* ellipse = static_cast<RS_Ellipse*>(entity);
+            double a1 = 0., sweep = 2. * M_PI;
+            if (ellipse->isEllipticArc()) {
+                a1 = ellipse->isReversed() ? ellipse->getAngle2() : ellipse->getAngle1();
+                const double a2 = ellipse->isReversed() ? ellipse->getAngle1() : ellipse->getAngle2();
+                sweep = RS_Math::correctAngle(a2 - a1);
+            }
+            const int n = std::max(8, int(std::ceil(sweep / (2. * M_PI) * 1440.)));
+            RS_Vector last = ellipse->getEllipsePoint(a1);
+            for (int i = 1; i <= n; ++i) {
+                const RS_Vector next = ellipse->getEllipsePoint(a1 + sweep * i / n);
+                addLine(last, next);
+                last = next;
+            }
+            break;
+        }
+        default:
+            m_usable = false;
+        }
+    }
+
+    // where the line from s along the unit vector d meets the edge
+    static void cut(const Edge& e, const RS_Vector& s, const RS_Vector& d, double length, std::vector<double>& at)
+    {
+        const RS_Vector t = s + d * length;
+        if (std::max(s.x, t.x) < e.lo.x - c_near || std::min(s.x, t.x) > e.hi.x + c_near
+            || std::max(s.y, t.y) < e.lo.y - c_near || std::min(s.y, t.y) > e.hi.y + c_near)
+            return;
+        const RS_Vector n(-d.y, d.x);
+        auto put = [&at, length](double x) {
+            if (x > 0. && x < length)
+                at.push_back(x);
+        };
+        if (!e.arc) {
+            const double ya = RS_Vector::dotP(e.a - s, n), yb = RS_Vector::dotP(e.b - s, n);
+            const double xa = RS_Vector::dotP(e.a - s, d), xb = RS_Vector::dotP(e.b - s, d);
+            if (std::abs(ya) < c_near)
+                put(xa);
+            if (std::abs(yb) < c_near)
+                put(xb);
+            if ((ya > 0.) != (yb > 0.))
+                put(xa - (xb - xa) * ya / (yb - ya));
+            return;
+        }
+        const double yc = RS_Vector::dotP(e.c - s, n), xc = RS_Vector::dotP(e.c - s, d);
+        if (std::abs(yc) > e.r + c_near)
+            return;
+        const double half = std::sqrt(std::max(0., e.r * e.r - yc * yc));
+        for (double x : {xc - half, xc + half}) {
+            const double turn = e.turn((s + d * x - e.c).angle());
+            if (turn <= e.sweep || e.nearEnd(turn))
+                put(x);
+        }
+    }
+
+    std::vector<Edge> m_edges;
+    bool m_usable = true;
+};
+
+}  // namespace
 
 RS_HatchData::RS_HatchData(bool _solid,
 						   double _scale,
@@ -307,12 +540,20 @@ void RS_Hatch::update() {
     pat->move(-rot_center);
 
     RS_EntityContainer tmp;   // container for untrimmed lines
+    const HatchContour contour(*this);
+    std::vector<std::pair<RS_Vector, RS_Vector>> lines;  // kai fork: trimmed already
 
     // adding array of patterns to tmp:
     RS_DEBUG->print(RS_Debug::D_DEBUGGING, "RS_Hatch::update: creating pattern carpet");
     for (int px=px1; px<px2; px++) {
 		for (int py=py1; py<py2; py++) {
 			for(auto e: *pat){
+                if (contour.isUsable() && e->rtti() == RS2::EntityLine) {
+                    const RS_Vector offset = dvx*px + dvy*py;
+                    const auto inside = contour.trim(e->getStartpoint() + offset, e->getEndpoint() + offset);
+                    lines.insert(lines.end(), inside.begin(), inside.end());
+                    continue;
+                }
                 RS_Entity* te=e->clone();
                 te->move(dvx*px + dvy*py);
                 tmp.addEntity(te);
@@ -338,6 +579,13 @@ void RS_Hatch::update() {
     hatch->setLayer(hatch_layer);
     hatch->setFlag(RS2::FlagTemp);
 
+    for (const auto& ends : lines) {
+        RS_Entity* te = new RS_Line(hatch, ends.first, ends.second);
+        te->setPen(hatch_pen);
+        te->setLayer(hatch_layer);
+        hatch->addEntity(te);
+    }
+
     //calculateBorders();
 	for(auto e: tmp2){
 
@@ -361,10 +609,9 @@ void RS_Hatch::update() {
         if (middlePoint.valid) {
             bool onContour=false;
 
-            if (RS_Information::isPointInsideContour(
-                        middlePoint,
-                        this, &onContour) ||
-                    RS_Information::isPointInsideContour(middlePoint2, this)) {
+            if (contour.isUsable() ? contour.isInside(middlePoint)
+                                   : RS_Information::isPointInsideContour(middlePoint, this, &onContour)
+                                         || RS_Information::isPointInsideContour(middlePoint2, this)) {
 
                 RS_Entity* te = e->clone();
                 te->setPen(hatch_pen);
