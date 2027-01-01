@@ -1148,9 +1148,10 @@ double RS_GraphicView::unitToMillimeter() const
 /** a line with nothing in the view, its width and handles included; false when not sure */
 bool RS_GraphicView::outsideDrawnParts(const RS_Entity& e) const
 {
-    if (m_drawPass == nullptr || m_drawPass->hasShapes || isPrinting() || e.isConstruction())
+    if (m_drawPass == nullptr || isPrinting() || e.isConstruction())
         return false;
-    const double margin = 16. + toGuiDX(2.11 * m_drawPass->unitFactor * m_drawPass->widthFactor);
+    // the shapes of a linetype reach farther than its line: a longer one is cut until the view rests
+    const double margin = (m_drawPass->hasShapes ? 48. : 16.) + toGuiDX(2.11 * m_drawPass->unitFactor * m_drawPass->widthFactor);
     const double left = toGuiX(e.getMin().x) - margin, right = toGuiX(e.getMax().x) + margin;
     const double top = toGuiY(e.getMax().y) - margin, bottom = toGuiY(e.getMin().y) + margin;
     for (const QRect& part: m_drawnParts)
