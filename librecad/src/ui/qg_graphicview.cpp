@@ -28,6 +28,7 @@
 #include <iostream>
 
 #include <QDebug>
+#include <QElapsedTimer>
 #include <QGridLayout>
 #include <QLabel>
 #include <QMenu>
@@ -292,6 +293,11 @@ QG_GraphicView::QG_GraphicView(QWidget* parent, Qt::WindowFlags f, RS_Document* 
     m_moveRests->setSingleShot(true);
     m_moveRests->setInterval(150);
     connect(m_moveRests.get(), &QTimer::timeout, this, [this]() { redraw(RS2::RedrawDrawing); });
+
+    m_wheelRests = std::make_unique<QTimer>();
+    m_wheelRests->setSingleShot(true);
+    m_wheelRests->setInterval(100);
+    connect(m_wheelRests.get(), &QTimer::timeout, this, [this]() { mouseMoveAfterWheel(); });
 }
 
 
@@ -601,6 +607,25 @@ void QG_GraphicView::mouseMoveEvent(QMouseEvent* event)
 
 bool QG_GraphicView::event(QEvent *event)
 {
+    if (m_wheelRests != nullptr && m_wheelRests->isActive()) {
+        switch (event->type()) {
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
+        case QEvent::MouseButtonDblClick:
+        case QEvent::KeyPress:
+        case QEvent::TabletPress:
+        case QEvent::TabletRelease:
+            mouseMoveAfterWheel();      // the action must know the new view before it is clicked
+            break;
+        case QEvent::MouseMove:
+        case QEvent::TabletMove:
+        case QEvent::Leave:
+            m_wheelRests->stop();       // newer news of the mouse
+            break;
+        default:
+            break;
+        }
+    }
     if (event->type() == QEvent::NativeGesture) {
         QNativeGestureEvent *nge = static_cast<QNativeGestureEvent *>(event);
 
@@ -897,19 +922,31 @@ void QG_GraphicView::wheelEvent(QWheelEvent *e) {
     }
     redraw();
 
-    QMouseEvent event
-    {
-        QEvent::MouseMove,
 #if (QT_VERSION >= QT_VERSION_CHECK(5, 15, 0))
-            e->position(),
+    m_wheelMouse = e->position();
 #else
-            QPointF{static_cast<qreal>(e->x()), static_cast<qreal>(e->y())},
+    m_wheelMouse = QPointF{static_cast<qreal>(e->x()), static_cast<qreal>(e->y())};
 #endif
-            Qt::NoButton, Qt::NoButton, Qt::NoModifier
-    };
-    eventHandler->mouseMoveEvent(&event);
+    // The action snaps again in the new view. Where that is slow, once after the last notch is enough.
+    if (m_wheelMoveMs > 10.)
+        m_wheelRests->start();
+    else
+        mouseMoveAfterWheel();
 
     e->accept();
+}
+
+/** Tells the current action where the mouse is after the wheel has changed the view. */
+void QG_GraphicView::mouseMoveAfterWheel()
+{
+    m_wheelRests->stop();
+    if (container == nullptr || getDefaultAction() == nullptr)
+        return;
+    QElapsedTimer timer;
+    timer.start();
+    QMouseEvent event{QEvent::MouseMove, m_wheelMouse, Qt::NoButton, Qt::NoButton, Qt::NoModifier};
+    eventHandler->mouseMoveEvent(&event);
+    m_wheelMoveMs = timer.nsecsElapsed() * 1e-6;
 }
 
 

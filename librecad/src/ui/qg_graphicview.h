@@ -187,6 +187,10 @@ private:
     DrawnView m_drawnView;                  // where PixmapLayer2 was drawn for
     bool m_onlyMoved = false;               // nothing but zoomPan() asked for the next drawing
     std::unique_ptr<QTimer> m_moveRests;
+    std::unique_ptr<QTimer> m_wheelRests;   // runs while the mouse move after a wheel notch is put off
+    QPointF m_wheelMouse;
+    double m_wheelMoveMs = 0.;              // how long the last of these moves took
+    void mouseMoveAfterWheel();
     QRegion movedPicture();
 
 
