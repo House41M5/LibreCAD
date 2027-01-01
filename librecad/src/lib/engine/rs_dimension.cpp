@@ -28,6 +28,7 @@
 #include<string>
 #include "rs_information.h"
 #include "rs_line.h"
+#include <algorithm>
 #include "rs_dimension.h"
 #include "rs_solid.h"
 #include "rs_units.h"
@@ -287,6 +288,27 @@ void RS_Dimension::updateCreateHorizontalTextDimensionLine(const RS_Vector& p1,
     text->setPen(RS_Pen(getTextColor(), RS2::WidthByBlock, RS2::SolidLine));
     text->setLayer(nullptr);
 
+    // a text moved off the line gets a leader (DIMTMOVE 1): the given position is
+    // then the end of the text that the leader comes to
+    RS_Line* leader {nullptr};
+    RS_Line* leaderEnd {nullptr};
+    if (!autoText && distance > RS_TOLERANCE && getGraphicVariableInt("$DIMTMOVE", 0) == 1) {
+        const RS_Vector middle = dimensionLine->getMiddlePoint();
+        const RS_Vector along = (p2 - p1)/distance;
+        if (std::abs(RS_Vector::crossP(textPos - p1, along).z) > 1e-3*dimtxt) {
+            const double side = textPos.x < middle.x ? -1.0 : 1.0;
+            const RS_Vector end = textPos - RS_Vector{side*dimgap, 0.0};
+            const RS_Vector knee = end - RS_Vector{side*arrowSize, 0.0};
+            leader = new RS_Line{this, middle, knee};
+            leaderEnd = new RS_Line{this, knee, end};
+            for (RS_Line* line: {leader, leaderEnd}) {
+                line->setPen(pen);
+                line->setLayer(nullptr);
+            }
+            text->move(RS_Vector{side*text->getUsedTextWidth()/2.0, 0.0});
+        }
+    }
+
     // evaluate intersection between dim line and text
     double textIntersectionLength = 0.0;
     double w = text->getUsedTextWidth()/2+dimgap;
@@ -445,6 +467,12 @@ void RS_Dimension::updateCreateHorizontalTextDimensionLine(const RS_Vector& p1,
     } else {
         addEntity(dimensionLine);
     }
+    if (leader) {
+        addEntity(leader);
+        addEntity(leaderEnd);
+        if (outsideArrows && dimensionLineOutside1)
+            addEntity(dimensionLine);
+    }
 
     addEntity(text);
 }
@@ -526,15 +554,40 @@ void RS_Dimension::updateCreateAlignedTextDimensionLine(const RS_Vector& p1,
     text->setPen(RS_Pen(getTextColor(), RS2::WidthByBlock, RS2::SolidLine));
     text->setLayer(nullptr);
 
-    // move text to the side:
+    // where the text is along the dimension line (from p1) and beside it
+    const RS_Vector along = RS_Vector::polar(1.0, dimAngle1);
+    auto textAlong = [&]() {
+        return RS_Vector::dotP(text->getInsertionPoint() - p1, along);
+    };
+    const double textWidth = text->getUsedTextWidth();
+    const double tolerance = 1e-6*(distance + dimtxt);
+
+    // a text placed on the line itself goes above it (DIMTAD), as in AutoCAD:
+    // the file gives the place on the line
+    const double offLine = std::abs(RS_Vector::crossP(textPos - p1, along).z);
+    if (offLine < 1e-3*dimtxt && getGraphicVariableInt("$DIMTAD", 1) == 1)
+        text->move(RS_Vector::polar(dimgap + dimtxt/2.0, textAngle + M_PI_2));
+
+    // move text to the side, unless it has been placed there already:
     RS_Vector distH;
-    if (text->getUsedTextWidth()>distance) {
-        distH.setPolar(text->getUsedTextWidth()/2.0
+    const bool placedOutside = textAlong() < -tolerance || textAlong() > distance + tolerance;
+    if (textWidth>distance && !placedOutside) {
+        distH.setPolar(textWidth/2.0
                        +distance/2.0+dimgap, textAngle);
         text->move(distH);
     }
 
     addEntity(text);
+
+    // text beside the measured length: the arrows point at it from outside and
+    // the dimension line goes on to the text
+    const double textAt = textAlong();
+    const bool textOutside = textAt < -tolerance || textAt > distance + tolerance;
+    const double beside = std::abs(RS_Vector::crossP(text->getInsertionPoint() - p1, along).z);
+    const bool lineToText = textOutside && beside < 1.5*dimtxt + dimgap;
+    const bool ticks = getTickSize()*dimscale >= 0.01;
+    if (lineToText && !ticks)
+        outsideArrows = true;
 
     // add arrows
     if (outsideArrows==false) {
@@ -548,6 +601,15 @@ void RS_Dimension::updateCreateAlignedTextDimensionLine(const RS_Vector& p1,
         RS_Vector dir = RS_Vector::polar(arrowSize*2, arrowAngle2);
         dimensionLine->setStartpoint(p1 + dir);
         dimensionLine->setEndpoint(p2 - dir);
+    }
+    if (lineToText) {
+        // under (over) the whole text, or up to it when it is in the line
+        const double reach = beside < 0.5*dimtxt ? -(textWidth/2.0 + dimgap) : textWidth/2.0;
+        const double tail = outsideArrows ? arrowSize*2 : 0.0;
+        if (textAt < 0.0)
+            dimensionLine->setStartpoint(p1 - along*std::max(reach - textAt, tail));
+        else
+            dimensionLine->setEndpoint(p1 + along*std::max(textAt + reach, distance + tail));
     }
     double dimtsz=getTickSize()*dimscale;
     if(dimtsz < 0.01) {
