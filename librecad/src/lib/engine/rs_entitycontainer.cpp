@@ -43,6 +43,7 @@
 #include "rs_ellipse.h"
 #include "rs_entitycontainer.h"
 #include "rs_graphicview.h"
+#include "rs_hatch.h"
 #include "rs_information.h"
 #include "rs_insert.h"
 #include "rs_layer.h"
@@ -365,6 +366,7 @@ void RS_EntityContainer::selectWindow(enum RS2::EntityType typeToSelect,RS_Vecto
  * entity-container if autoUpdateBorders is true.
  */
 void RS_EntityContainer::addEntity(RS_Entity* entity) {
+    m_snapBox.known = false;
     /*
        if (isDocument()) {
            RS_LayerList* lst = getDocument()->getLayerList();
@@ -396,6 +398,7 @@ void RS_EntityContainer::addEntity(RS_Entity* entity) {
  * borders of this entity-container if autoUpdateBorders is true.
  */
 void RS_EntityContainer::appendEntity(RS_Entity* entity){
+    m_snapBox.known = false;
     if (!entity)
         return;
     entities.append(entity);
@@ -408,6 +411,7 @@ void RS_EntityContainer::appendEntity(RS_Entity* entity){
  * borders of this entity-container if autoUpdateBorders is true.
  */
 void RS_EntityContainer::prependEntity(RS_Entity* entity){
+    m_snapBox.known = false;
     if (!entity) return;
     entities.prepend(entity);
     if (autoUpdateBorders)
@@ -419,6 +423,7 @@ void RS_EntityContainer::prependEntity(RS_Entity* entity){
  * the borders of this entity-container if autoUpdateBorders is true.
  */
 void RS_EntityContainer::moveEntity(int index, QList<RS_Entity *>& entList){
+    m_snapBox.known = false;
     if (entList.isEmpty()) return;
     int ci = 0; //current index for insert without invert order
     bool ret, into = false;
@@ -454,6 +459,7 @@ void RS_EntityContainer::moveEntity(int index, QList<RS_Entity *>& entList){
  * the borders of this entity-container if autoUpdateBorders is true.
  */
 void RS_EntityContainer::insertEntity(int index, RS_Entity* entity) {
+    m_snapBox.known = false;
     if (!entity) return;
 
     entities.insert(index, entity);
@@ -471,6 +477,7 @@ void RS_EntityContainer::insertEntity(int index, RS_Entity* entity) {
  */
 /*RLZ unused function
 void RS_EntityContainer::replaceEntity(int index, RS_Entity* entity) {
+    m_snapBox.known = false;
 //RLZ TODO: is needed to delete the old entity? not documented in Q3PtrList
 //    investigate in qt3support code if reactivate this function.
     if (!entity) {
@@ -491,6 +498,7 @@ void RS_EntityContainer::replaceEntity(int index, RS_Entity* entity) {
  * this entity-container if autoUpdateBorders is true.
  */
 bool RS_EntityContainer::removeEntity(RS_Entity* entity) {
+    m_snapBox.known = false;
     //RLZ TODO: in Q3PtrList if 'entity' is nullptr remove the current item-> at.(entIdx)
     //    and sets 'entIdx' in next() or last() if 'entity' is the last item in the list.
     //    in LibreCAD is never called with nullptr
@@ -508,6 +516,7 @@ bool RS_EntityContainer::removeEntity(RS_Entity* entity) {
 
 
 void RS_EntityContainer::removeEntities(const std::unordered_set<RS_Entity*>& gone) {
+    m_snapBox.known = false;
     const auto firstGone = std::stable_partition(entities.begin(), entities.end(), [&gone](RS_Entity* e) {
         return gone.count(e) == 0;
     });
@@ -525,6 +534,7 @@ void RS_EntityContainer::removeEntities(const std::unordered_set<RS_Entity*>& go
  * Erases all entities in this container and resets the borders..
  */
 void RS_EntityContainer::clear() {
+    m_snapBox.known = false;
     if (autoDelete) {
         while (!entities.isEmpty())
             delete entities.takeFirst();
@@ -618,6 +628,7 @@ void RS_EntityContainer::adjustBorders(RS_Entity* entity) {
  * Recalculates the borders of this entity container.
  */
 void RS_EntityContainer::calculateBorders() {
+    m_snapBox.known = false;
     RS_DEBUG->print("RS_EntityContainer::calculateBorders");
 
     resetBorders();
@@ -675,6 +686,7 @@ void RS_EntityContainer::calculateBorders() {
  * invisible entities.
  */
 void RS_EntityContainer::forcedCalculateBorders() {
+    m_snapBox.known = false;
     //RS_DEBUG->print("RS_EntityContainer::calculateBorders");
 
     resetBorders();
@@ -821,6 +833,7 @@ void RS_EntityContainer::updateSplines() {
  * Updates the sub entities of this container.
  */
 void RS_EntityContainer::update() {
+    m_snapBox.known = false;
     for (RS_Entity* e: entities){
         e->update();
     }
@@ -1185,6 +1198,7 @@ RS_Entity* RS_EntityContainer::entityAt(int index) {
 }
 
 void RS_EntityContainer::setEntityAt(int index,RS_Entity* en){
+    m_snapBox.known = false;
     if(autoDelete && entities.at(index)) {
         delete entities.at(index);
     }
@@ -1231,6 +1245,87 @@ bool isLineFartherThan(const RS_Entity& e, const RS_Vector& coord, double minDis
     const double reach = minDist * (1. + 1e-6) + 1e-9 * (hi.x - lo.x + hi.y - lo.y);
     return dx * dx + dy * dy > reach * reach && !e.isConstruction();
 }
+
+/** the same for what the snaps go through: lines, and pattern hatches as a whole */
+bool isSnapFartherThan(const RS_Entity& e, const RS_Vector& coord, double minDist)
+{
+    if (e.rtti() == RS2::EntityHatch) {
+        const RS_Hatch& hatch = static_cast<const RS_Hatch&>(e);
+        return !hatch.isSolid() && hatch.isFartherThan(coord, minDist);
+    }
+    return isLineFartherThan(e, coord, minDist);
+}
+
+/**
+ * For the distance to the entity, not for snaps to its endpoints (a text has its insertion point, which is not one
+ * of its parts): texts as a whole too. Most lines of a drawing are strokes of its texts: 1 000 000 of 1 080 000 in
+ * one (kai fork 2027-01-01).
+ */
+bool isEntityFartherThan(const RS_Entity& e, const RS_Vector& coord, double minDist)
+{
+    if (e.rtti() == RS2::EntityMText || e.rtti() == RS2::EntityText)
+        return static_cast<const RS_EntityContainer&>(e).isFartherThan(coord, minDist);
+    return isSnapFartherThan(e, coord, minDist);
+}
+
+// The box of all points and centers of the parts. False: a part of a kind not known to stay in it, or on a layer of
+// its own, which may be one of construction lines without end.
+bool addToSnapBox(const RS_EntityContainer& container, const RS_Layer* layer, RS_Vector& min, RS_Vector& max)
+{
+    for (const RS_Entity* e: container) {
+        if (e == nullptr)
+            continue;
+        const RS_Layer* own = e->getLayer(false);
+        if (own != nullptr && own != layer)
+            return false;
+        switch (e->rtti()) {
+        case RS2::EntityContainer:
+        case RS2::EntityInsert:
+        case RS2::EntityPolyline:
+            if (!addToSnapBox(static_cast<const RS_EntityContainer&>(*e), layer, min, max))
+                return false;
+            break;
+        case RS2::EntityArc:
+        case RS2::EntityCircle:
+            min = RS_Vector::minimum(min, e->getCenter());
+            max = RS_Vector::maximum(max, e->getCenter());
+            min = RS_Vector::minimum(min, e->getMin());
+            max = RS_Vector::maximum(max, e->getMax());
+            break;
+        case RS2::EntityLine:
+        case RS2::EntitySolid:
+            min = RS_Vector::minimum(min, e->getMin());
+            max = RS_Vector::maximum(max, e->getMax());
+            break;
+        default:
+            return false;
+        }
+    }
+    return true;
+}
+}
+
+bool RS_EntityContainer::isFartherThan(const RS_Vector& coord, double minDist) const
+{
+    if (!(minDist < RS_MAXDOUBLE))
+        return false;
+    SnapBox& box = m_snapBox;
+    const RS_Layer* layer = getLayer(false);
+    if (!box.known || box.layer != layer || box.count != count()) {
+        box.known = true;
+        box.layer = layer;
+        box.count = count();
+        box.min = RS_Vector(RS_MAXDOUBLE, RS_MAXDOUBLE);
+        box.max = RS_Vector(RS_MINDOUBLE, RS_MINDOUBLE);
+        box.usable = addToSnapBox(*this, layer, box.min, box.max) && box.min.x <= box.max.x;
+    }
+    if (!box.usable || isConstruction())
+        return false;
+    const double dx = coord.x < box.min.x ? box.min.x - coord.x : coord.x > box.max.x ? coord.x - box.max.x : 0.;
+    const double dy = coord.y < box.min.y ? box.min.y - coord.y : coord.y > box.max.y ? coord.y - box.max.y : 0.;
+    // a little more than minDist: RS_Line takes points RS_TOLERANCE of its length past its ends
+    const double reach = minDist * (1. + 1e-6) + 1e-9 * (box.max.x - box.min.x + box.max.y - box.min.y);
+    return dx * dx + dy * dy > reach * reach;
 }
 
 RS_Vector RS_EntityContainer::getNearestEndpoint(const RS_Vector& coord,
@@ -1241,7 +1336,7 @@ RS_Vector RS_EntityContainer::getNearestEndpoint(const RS_Vector& coord,
 
     for (RS_Entity* en: entities){
 
-        if (!isLineFartherThan(*en, coord, minDist) && en->isVisible()
+        if (!isSnapFartherThan(*en, coord, minDist) && en->isVisible()
                 && (en->getParent()==nullptr || !en->getParent()->ignoredOnModification())
                 ){//no end point for Insert, text, Dim
 	    double curDist = 0.;                 // currently measured distance
@@ -1335,7 +1430,7 @@ RS_Vector RS_EntityContainer::getNearestCenter(const RS_Vector& coord,
 
     for(auto en: entities){
 
-        if (en->isVisible()
+        if (!isSnapFartherThan(*en, coord, minDist) && en->isVisible()
                 && !en->getParent()->ignoredSnap()
                 ){//no center point for spline, text, Dim
             point = en->getNearestCenter(coord, &curDist);
@@ -1364,7 +1459,7 @@ RS_Vector RS_EntityContainer::getNearestMiddle(const RS_Vector& coord,
 
     for(auto en: entities){
 
-        if (!isLineFartherThan(*en, coord, minDist) && en->isVisible()
+        if (!isSnapFartherThan(*en, coord, minDist) && en->isVisible()
                 && !en->getParent()->ignoredSnap()
                 ){//no midle point for spline, text, Dim
 	    RS_Vector point = en->getNearestMiddle(coord, &curDist, middlePoints);
@@ -1589,7 +1684,7 @@ double RS_EntityContainer::getDistanceToPoint(const RS_Vector& coord,
 
     for(auto e: entities){
 
-        if (isLineFartherThan(*e, coord, minDist))
+        if (isEntityFartherThan(*e, coord, minDist))
             continue;
         if (e->isVisible() && (e->getLayer()==nullptr || !e->getLayer()->isLocked())) {
             RS_DEBUG->print("entity: getDistanceToPoint");
@@ -1819,6 +1914,7 @@ bool RS_EntityContainer::hasEndpointsWithinWindow(const RS_Vector& v1, const RS_
 
 
 void RS_EntityContainer::move(const RS_Vector& offset) {
+    m_snapBox.known = false;
     moveBorders(offset);
     for(auto* e: entities){
         e->move(offset);
@@ -1836,6 +1932,7 @@ void RS_EntityContainer::rotate(const RS_Vector& center, const double& angle) {
 
 
 void RS_EntityContainer::rotate(const RS_Vector& center, const RS_Vector& angleVector) {
+    m_snapBox.known = false;
     resetBorders();
 
     for(auto* e: entities){
@@ -1848,6 +1945,7 @@ void RS_EntityContainer::rotate(const RS_Vector& center, const RS_Vector& angleV
 
 
 void RS_EntityContainer::scale(const RS_Vector& center, const RS_Vector& factor) {
+    m_snapBox.known = false;
     if (std::abs(factor.x)>RS_TOLERANCE && std::abs(factor.y)>RS_TOLERANCE) {
         scaleBorders(center, factor);
         for(auto* e: entities){
@@ -1862,6 +1960,7 @@ void RS_EntityContainer::scale(const RS_Vector& center, const RS_Vector& factor)
 
 
 void RS_EntityContainer::mirror(const RS_Vector& axisPoint1, const RS_Vector& axisPoint2) {
+    m_snapBox.known = false;
     if (axisPoint1.distanceTo(axisPoint2)>RS_TOLERANCE) {
 
         resetBorders();
@@ -1874,6 +1973,7 @@ void RS_EntityContainer::mirror(const RS_Vector& axisPoint1, const RS_Vector& ax
 
 RS_Entity& RS_EntityContainer::shear(double k)
 {
+    m_snapBox.known = false;
     for (auto* e: *this)
         e->shear(k);
     calculateBorders();
@@ -1884,6 +1984,7 @@ RS_Entity& RS_EntityContainer::shear(double k)
 void RS_EntityContainer::stretch(const RS_Vector& firstCorner,
                                  const RS_Vector& secondCorner,
                                  const RS_Vector& offset) {
+    m_snapBox.known = false;
 
     if (getMin().isInWindow(firstCorner, secondCorner) &&
             getMax().isInWindow(firstCorner, secondCorner)) {
@@ -1904,6 +2005,7 @@ void RS_EntityContainer::stretch(const RS_Vector& firstCorner,
 
 void RS_EntityContainer::moveRef(const RS_Vector& ref,
                                  const RS_Vector& offset) {
+    m_snapBox.known = false;
 
     resetBorders();
     for(auto* e: entities){
@@ -1918,6 +2020,7 @@ void RS_EntityContainer::moveRef(const RS_Vector& ref,
 
 void RS_EntityContainer::moveSelectedRef(const RS_Vector& ref,
                                          const RS_Vector& offset) {
+    m_snapBox.known = false;
 
     resetBorders();
     for(auto* e: entities){

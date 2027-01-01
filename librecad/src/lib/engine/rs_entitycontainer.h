@@ -229,6 +229,13 @@ public:
      */
     bool ignoredOnModification() const;
 
+    /**
+     * No point of the parts, or center of one, is within minDist of coord. Never true when not sure. Spares the
+     * snaps the many lines of each hatch and text far from the mouse. Only asked of containers whose parts change
+     * through the container alone: hatches and texts.
+     */
+    bool isFartherThan(const RS_Vector& coord, double minDist) const;
+
 	/**
 	 * @brief begin/end to support range based loop
 	 * @return iterator
@@ -268,6 +275,16 @@ protected:
     bool autoUpdateBorders = true;
 
 private:
+    // what isFartherThan() knows of the parts; worked out when first asked, forgotten when they change
+    struct SnapBox {
+        bool known = false;
+        bool usable = false;
+        unsigned count = 0;
+        const RS_Layer* layer = nullptr;
+        RS_Vector min{false};
+        RS_Vector max{false};
+    };
+    mutable SnapBox m_snapBox;
 	/**
 	 * @brief ignoredSnap whether snapping is ignored
 	 * @return true when entity of this container won't be considered for snapping points
