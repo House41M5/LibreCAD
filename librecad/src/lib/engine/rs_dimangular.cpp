@@ -269,15 +269,7 @@ void RS_DimAngular::arrow(const RS_Vector& point,
         arrowAngle = arrowEnd.angleTo( point);
     }
 
-    RS_SolidData sd;
-    RS_Solid* arrow;
-
-    arrow = new RS_Solid( this, sd);
-    arrow->shapeArrow( point, arrowAngle, av.arrow());
-    arrow->setPen( pen);
-    arrow->setLayer( nullptr);
-    addEntity( arrow);
-
+    addArrow( point, arrowAngle, av.arrow(), pen, direction < 0.0);
 }
 
 /**

@@ -206,6 +206,10 @@ public:
     }
 
 
+protected:
+    /** Adds the arrow head the drawing names ($DIMBLK, $DIMBLK1/2), its tip at point. */
+    void addArrow(const RS_Vector& point, double angle, double size, const RS_Pen& pen, bool second = false);
+
 private:
     static RS_VectorSolutions  getIntersectionsLineContainer(
         const RS_Line* l, const RS_EntityContainer* c, bool infiniteLine=false);

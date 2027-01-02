@@ -186,14 +186,7 @@ void RS_DimRadial::updateDim(bool autoText) {
         }
 
         // create arrow:
-        RS_SolidData sd;
-        RS_Solid* arrow;
-
-        arrow = new RS_Solid(this, sd);
-        arrow->shapeArrow(p2, arrowAngle, arrow_size);
-        arrow->setPen(pen);
-        arrow->setLayer(nullptr);
-        addEntity(arrow);
+        addArrow(p2, arrowAngle, arrow_size, pen);
     }
 
 	RS_Vector p3 = RS_Vector::polar(length, angle);

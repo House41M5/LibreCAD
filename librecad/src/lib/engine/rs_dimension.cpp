@@ -29,11 +29,40 @@
 #include "rs_information.h"
 #include "rs_line.h"
 #include <algorithm>
+#include <utility>
+#include <vector>
 #include "rs_dimension.h"
 #include "rs_solid.h"
 #include "rs_units.h"
 #include "rs_math.h"
 #include "rs_filterdxfrw.h" //for int <-> rs_color conversion
+
+namespace {
+// The arrow heads made of lines, as AutoCAD's blocks have them: the tip at 0,0, the
+// dimension line to the left, 1 = the size of the arrow. Every other one is drawn as the
+// filled triangle.
+struct ArrowLines {
+    const char* name;
+    std::vector<std::pair<RS_Vector, RS_Vector>> lines;
+};
+
+const ArrowLines* arrowLines(QString name) {
+    static const std::vector<ArrowLines> kinds {
+        {"OPEN30", {{{0., 0.}, {-1., 0.26794919}}, {{0., 0.}, {-1., -0.26794919}}}},
+        {"OPEN90", {{{0., 0.}, {-0.5, 0.5}}, {{0., 0.}, {-0.5, -0.5}}}},
+        {"OPEN", {{{0., 0.}, {-1., 1./6.}}, {{0., 0.}, {-1., -1./6.}}}},
+        {"OBLIQUE", {{{-0.5, -0.5}, {0.5, 0.5}}}},
+        {"ARCHTICK", {{{-0.5, -0.5}, {0.5, 0.5}}}},
+        {"NONE", {}}
+    };
+    if (name.startsWith('_'))
+        name.remove(0, 1);
+    for (const ArrowLines& kind: kinds)
+        if (name.compare(QLatin1String(kind.name), Qt::CaseInsensitive) == 0)
+            return &kind;
+    return nullptr;
+}
+}
 
 RS_DimensionData::RS_DimensionData():
 	definitionPoint(false),
@@ -362,28 +391,12 @@ void RS_Dimension::updateCreateHorizontalTextDimensionLine(const RS_Vector& p1,
     if(displayArrows) {
         //display arrow
         // Arrows:
-        RS_SolidData sd{};
-
         if (arrow1) {
-            // arrow 1
-            auto arrow = new RS_Solid(this, sd);
-            arrow->shapeArrow(p1,
-                              arrowAngle1,
-                              arrowSize);
-            arrow->setPen(pen);
-            arrow->setLayer(nullptr);
-            addEntity(arrow);
+            addArrow(p1, arrowAngle1, arrowSize, pen);
         }
 
         if (arrow2) {
-            // arrow 2:
-            auto arrow = new RS_Solid(this, sd);
-            arrow->shapeArrow(p2,
-                              arrowAngle2,
-                              arrowSize);
-            arrow->setPen(pen);
-            arrow->setLayer(nullptr);
-            addEntity(arrow);
+            addArrow(p2, arrowAngle2, arrowSize, pen, true);
         }
     } else {
         //display ticks
@@ -615,29 +628,12 @@ void RS_Dimension::updateCreateAlignedTextDimensionLine(const RS_Vector& p1,
     if(dimtsz < 0.01) {
         //display arrow
         // Arrows:
-        RS_SolidData sd;
-        RS_Solid* arrow;
-
         if (arrow1) {
-            // arrow 1
-            arrow = new RS_Solid(this, sd);
-            arrow->shapeArrow(p1,
-                              arrowAngle1,
-                              arrowSize);
-            arrow->setPen(pen);
-            arrow->setLayer(nullptr);
-            addEntity(arrow);
+            addArrow(p1, arrowAngle1, arrowSize, pen);
         }
 
         if (arrow2) {
-            // arrow 2:
-            arrow = new RS_Solid(this, sd);
-            arrow->shapeArrow(p2,
-                              arrowAngle2,
-                              arrowSize);
-            arrow->setPen(pen);
-            arrow->setLayer(nullptr);
-            addEntity(arrow);
+            addArrow(p2, arrowAngle2, arrowSize, pen, true);
         }
     }else{
         //display ticks
@@ -691,6 +687,28 @@ double RS_Dimension::getGeneralFactor() {
  */
 double RS_Dimension::getGeneralScale() {
     return getGraphicVariable("$DIMSCALE", 1.0, 40);
+}
+
+void RS_Dimension::addArrow(const RS_Vector& point, double angle, double size, const RS_Pen& pen, bool second) {
+    const bool separate = getGraphicVariableInt("$DIMSAH", 0) == 1;
+    const QString variable = !separate ? "$DIMBLK" : second ? "$DIMBLK2" : "$DIMBLK1";
+    auto add = [this, &pen](RS_Entity* entity) {
+        entity->setPen(pen);
+        entity->setLayer(nullptr);
+        addEntity(entity);
+    };
+
+    if (const ArrowLines* kind = arrowLines(getGraphicVariableString(variable, ""))) {
+        auto place = [&](const RS_Vector& v) {
+            return point + RS_Vector{v.x*size, v.y*size}.rotate(angle);
+        };
+        for (const auto& line: kind->lines)
+            add(new RS_Line{this, place(line.first), place(line.second)});
+        return;
+    }
+    auto* arrow = new RS_Solid(this, RS_SolidData{});
+    arrow->shapeArrow(point, angle, size);
+    add(arrow);
 }
 
 /**
