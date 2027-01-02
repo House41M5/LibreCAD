@@ -176,12 +176,24 @@ QString RS_Dimension::getLabel(bool resolve) {
 
     // No text prints actual measurement:
     else if (data.text=="") {
-        ret = getMeasuredLabel();
+        ret = getLabelPrefix() + getMeasuredLabel();
     }
 
     // Others print the text (<> is replaced by the measurement)
     else {
         ret = data.text;
+        const QString prefix = getLabelPrefix();
+        const int at = ret.indexOf("<>");
+        // the sign may have been typed (or put by the dimension tool) already
+        if (!prefix.isEmpty() && at >= 0) {
+            const QString before = ret.left(at).trimmed();
+            const bool there = before.endsWith(prefix)
+                    || (prefix.at(0) == QChar(0x2205) && !before.isEmpty()
+                        && QString{QChar(0x2300)}.append(QChar(0xD8)).append(QChar(0xF8)).contains(before.back()))
+                    || before.endsWith("%%c", Qt::CaseInsensitive);
+            if (!there)
+                ret.insert(at, prefix);
+        }
         ret = ret.replace(QString("<>"), getMeasuredLabel());
     }
 
@@ -321,7 +333,8 @@ void RS_Dimension::updateCreateHorizontalTextDimensionLine(const RS_Vector& p1,
     // then the end of the text that the leader comes to
     RS_Line* leader {nullptr};
     RS_Line* leaderEnd {nullptr};
-    if (!autoText && distance > RS_TOLERANCE && getGraphicVariableInt("$DIMTMOVE", 0) == 1) {
+    const bool hasText = !textData.text.isEmpty(); // one space as its text: none shown
+    if (hasText && !autoText && distance > RS_TOLERANCE && getGraphicVariableInt("$DIMTMOVE", 0) == 1) {
         const RS_Vector middle = dimensionLine->getMiddlePoint();
         const RS_Vector along = (p2 - p1)/distance;
         if (std::abs(RS_Vector::crossP(textPos - p1, along).z) > 1e-3*dimtxt) {
@@ -352,7 +365,8 @@ void RS_Dimension::updateCreateHorizontalTextDimensionLine(const RS_Vector& p1,
         dimensionLine, &c,
         true  // treat line as infinitely long in both directions
         );
-    textIntersectionLength = sol1.get(0).distanceTo(sol1.get(1));
+    if (hasText)
+        textIntersectionLength = sol1.get(0).distanceTo(sol1.get(1));
 
     // determine if we should use outside arrows
     bool outsideArrows = (textIntersectionLength+3*arrowSize) > distance;
@@ -423,7 +437,7 @@ void RS_Dimension::updateCreateHorizontalTextDimensionLine(const RS_Vector& p1,
 
     // calculate split dimension lines
     bool splitDimensionLine = false;
-    if (!outsideArrows) {
+    if (hasText && !outsideArrows) {
         w = text->getUsedTextWidth()/2+dimgap;
         h = text->getUsedTextHeight()/2+dimgap;
         RS_Vector s1 = text->getInsertionPoint() - RS_Vector{w, h};
@@ -487,7 +501,10 @@ void RS_Dimension::updateCreateHorizontalTextDimensionLine(const RS_Vector& p1,
             addEntity(dimensionLine);
     }
 
-    addEntity(text);
+    if (hasText)
+        addEntity(text);
+    else
+        delete text;
 }
 
 
@@ -590,14 +607,18 @@ void RS_Dimension::updateCreateAlignedTextDimensionLine(const RS_Vector& p1,
         text->move(distH);
     }
 
-    addEntity(text);
+    const bool hasText = !textData.text.isEmpty(); // one space as its text: none shown
 
     // text beside the measured length: the arrows point at it from outside and
     // the dimension line goes on to the text
     const double textAt = textAlong();
     const bool textOutside = textAt < -tolerance || textAt > distance + tolerance;
     const double beside = std::abs(RS_Vector::crossP(text->getInsertionPoint() - p1, along).z);
-    const bool lineToText = textOutside && beside < 1.5*dimtxt + dimgap;
+    if (hasText)
+        addEntity(text);
+    else
+        delete text;
+    const bool lineToText = hasText && textOutside && beside < 1.5*dimtxt + dimgap;
     const bool ticks = getTickSize()*dimscale >= 0.01;
     if (lineToText && !ticks)
         outsideArrows = true;

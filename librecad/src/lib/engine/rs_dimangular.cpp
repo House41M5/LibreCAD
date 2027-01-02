@@ -369,7 +369,10 @@ void RS_DimAngular::updateDim(bool autoText /*= false*/)
     // move text to the side:
     text->setPen( RS_Pen( getTextColor(), RS2::WidthByBlock, RS2::SolidLine));
     text->setLayer( nullptr);
-    addEntity( text);
+    if (textData.text.isEmpty())
+        delete text; // one space as its text: none shown
+    else
+        addEntity( text);
 
     calculateBorders();
 }

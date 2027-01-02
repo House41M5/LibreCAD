@@ -1188,11 +1188,11 @@ void RS_Graphic::centerToPage() {
     /** avoid zero size, bug#3573158 */
     if(std::abs(s.x)<RS_TOLERANCE) {
         s.x=10.;
-        sMin.x=-5.;
+        sMin.x-=5.;
     }
     if(std::abs(s.y)<RS_TOLERANCE) {
         s.y=10.;
-        sMin.y=-5.;
+        sMin.y-=5.;
     }
 
     RS_Vector pinsbase = (size-s*scale)/2.0 - sMin*scale;

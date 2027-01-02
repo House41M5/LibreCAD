@@ -121,6 +121,12 @@ public:
     virtual QString getMeasuredLabel() = 0;
 
     /**
+     * What AutoCAD puts before the measurement: a diameter sign, an R. Not in
+     * the file, so not a part of the text either.
+     */
+    virtual QString getLabelPrefix() const { return {}; }
+
+    /**
      * Must be overwritten by implementing dimension entity class
      * to update the subentities which make up the dimension entity.
      */

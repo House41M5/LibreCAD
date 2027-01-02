@@ -86,6 +86,7 @@ public:
 	RS_VectorSolutions getRefPoints() const override;
 
 	QString getMeasuredLabel() override;
+	QString getLabelPrefix() const override { return QChar(0x2205); }
 
 	void updateDim(bool autoText=false) override;
 

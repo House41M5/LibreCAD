@@ -602,6 +602,16 @@ void RS_MText::addLetter(RS_EntityContainer &oneLine, QChar letter,
                          RS_Font &font, const RS_Vector &letterSpace,
                          RS_Vector &letterPosition) {
   QString letterText{QString(letter)};
+  // the diameter sign: most fonts have only one of its codes
+  static const QString diameterSigns = QString{QChar(0x2205)}.append(QChar(0x2300)).append(QChar(0xD8)).append(QChar(0xF8));
+  if (diameterSigns.left(2).contains(letter) && nullptr == font.findLetter(letterText)) {
+    for (const QChar sign: diameterSigns) {
+      if (nullptr != font.findLetter(QString(sign))) {
+        letterText = sign;
+        break;
+      }
+    }
+  }
   if (nullptr == font.findLetter(letterText)) {
     RS_DEBUG->print("RS_MText::update: missing font for letter( %s ), replaced "
                     "it with QChar(0xfffd)",
