@@ -33,17 +33,22 @@ public:
 private slots:
     void install();
     void chooseAndOpen();
+    void compare(const QString &presetOld);
 
 private:
+    struct SavedTexts { QString made, goOn, asSaved, unnamed, stopped; };
     void openDwg(const QString &dwg);
     void saveAsDwg(const QString &presetTarget);
     QString activeDxfPath(QMdiSubWindow *sub);
+    QString savedDxf(const QString &title, const SavedTexts &t, bool test);
+    void showNotes(const QString &title, const QString &lead, const QStringList &notes);
     // out == nullptr: a check (card step 161 b) - no OUT line needed, no box when it fails, the busy box only
     // after 0.7 s; ask: todwg's "ถาม:" line when it exits 3 (nothing written, no box); whole: everything printed
     bool runTask(const QStringList &args, const QString &title, const QString &busy, QString *out,
                  QString *version = nullptr, QStringList *notes = nullptr, QString *ask = nullptr,
                  QString *whole = nullptr);
     static QString saveTitle();
+    static QString diffTitle();
     QMainWindow *mainWindow() const;
     bool installed = false;
 };

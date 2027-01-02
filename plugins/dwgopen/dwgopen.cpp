@@ -48,6 +48,9 @@
 //          Until 2026-10-25 both went through `ruby -S rake`; Smart App Control then blocked scoop's ruby
 //          (event 3077 on x64-ucrt-ruby400.dll) and both buttons died - user chose to call Python directly.
 //          rake dwg / todwg still exist and call the same dwgtask.py.
+//          "เทียบแบบสองรุ่น…" (card step 207, 2027-01-02): the active drawing's saved DXF against an older DXF / DWG of
+//          it - `dwgtask.py diff <old> <new>` (dwgdiff.py) makes a drawing of its own and that is opened: grey the
+//          same, green only in this one, red only in the older, orange another layer. Neither file is written.
 // Why a plugin: a dll in Documents/LibreCAD/plugins needs no admin and no new LibreCAD.exe.
 //          LibreCAD only offers plugin entries that run on the open drawing (execPlug dereferences the current
 //          window, and the actions are disabled with no drawing open) - so the actions are added to the File menu
@@ -63,6 +66,7 @@
 //          Test hooks (environment, read once at start-up): LC_DWGOPEN_FILE=<dwg> opens that DWG;
 //          LC_DWGSAVE_TARGET=<dwg> saves the drawing opened on the command line as that DWG without any dialog
 //          (status bar only); with LC_DWGSAVE_BOX=1 too the end box shows as well, for a run to see it.
+//          LC_DWGDIFF_OLD=<dxf / dwg> compares the drawing opened on the command line with that one the same way.
 //          QProcess from a GUI process starts children with CREATE_NO_WINDOW, so no console flashes.
 //          name() is the plugin's name ("เปิด DWG"); boxes on the save path take saveTitle() instead - until
 //          2026-11-18 they all said "เปิด DWG" (seen on Lenovo 11-15 18:30, card librecad-factory-drawings step 44).
@@ -148,8 +152,8 @@ QString boxPath(const QString &lead, const QString &path)
     return out + line;
 }
 
-// LibreCAD's own icon with a red "DWG" band.
-QIcon dwgIcon(const QIcon &base)
+// LibreCAD's own icon with a red "DWG" band (or another word and colour).
+QIcon bandIcon(const QIcon &base, const QString &word, const QColor &colour)
 {
     QPixmap pm = base.pixmap(32, 32);
     if (pm.isNull()) {
@@ -159,14 +163,19 @@ QIcon dwgIcon(const QIcon &base)
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
     QRect band(0, 19, 32, 13);
-    p.fillRect(band, QColor(190, 25, 25));
+    p.fillRect(band, colour);
     QFont f = p.font();
     f.setBold(true);
     f.setPixelSize(11);
     p.setFont(f);
     p.setPen(Qt::white);
-    p.drawText(band, Qt::AlignCenter, QStringLiteral("DWG"));
+    p.drawText(band, Qt::AlignCenter, word);
     return QIcon(pm);
+}
+
+QIcon dwgIcon(const QIcon &base)
+{
+    return bandIcon(base, QStringLiteral("DWG"), QColor(190, 25, 25));
 }
 
 // Put act right after `after` in w (menu or toolbar); at the end when `after` is not there.
@@ -237,6 +246,11 @@ QString LC_DwgOpen::saveTitle()
     return tr8("บันทึกเป็น DWG");
 }
 
+QString LC_DwgOpen::diffTitle()
+{
+    return tr8("เทียบแบบสองรุ่น");
+}
+
 PluginCapabilities LC_DwgOpen::getCapabilities() const
 {
     // No entry in the Plugins menu (see the header). Called once from QC_ApplicationWindow::loadPlugins after the
@@ -289,13 +303,24 @@ void LC_DwgOpen::install()
     actSave->setStatusTip(tip);
     connect(actSave, &QAction::triggered, this, [this] { saveAsDwg(QString()); });
 
+    auto *actDiff = new QAction(bandIcon(open ? open->icon() : fallback, QStringLiteral("A|B"), QColor(20, 90, 170)),
+                                diffTitle() + tr8("…"), this);
+    actDiff->setObjectName(QStringLiteral("FileCompareDrawing"));
+    tip = tr8("เทียบแบบที่เปิดอยู่กับรุ่นก่อน (DXF หรือ DWG): เทา = เหมือน · เขียว = เพิ่ม · แดง = หายไป · ส้ม = ย้ายเลเยอร์ "
+              "· ไฟล์ทั้งสองไม่ถูกแก้");
+    actDiff->setToolTip(tip);
+    actDiff->setStatusTip(tip);
+    connect(actDiff, &QAction::triggered, this, [this] { compare(QString()); });
+
     if (file) {
         insertAfter(file, open, actOpen);
         insertAfter(file, saveAs ? saveAs : save, actSave);
+        insertAfter(file, actSave, actDiff);
     }
     if (tb) {
         insertAfter(tb, open, actOpen);
         insertAfter(tb, tb->actions().contains(saveAs) ? saveAs : save, actSave);
+        insertAfter(tb, actSave, actDiff);
     }
 
     const QString autoOpen = qEnvironmentVariable("LC_DWGOPEN_FILE");
@@ -304,6 +329,9 @@ void LC_DwgOpen::install()
     const QString autoSave = qEnvironmentVariable("LC_DWGSAVE_TARGET");
     if (!autoSave.isEmpty())
         QTimer::singleShot(3000, this, [this, autoSave] { saveAsDwg(autoSave); });
+    const QString autoDiff = qEnvironmentVariable("LC_DWGDIFF_OLD");
+    if (!autoDiff.isEmpty())
+        QTimer::singleShot(3000, this, [this, autoDiff] { compare(autoDiff); });
 }
 
 bool LC_DwgOpen::runTask(const QStringList &args, const QString &title, const QString &busy, QString *out,
@@ -326,6 +354,7 @@ bool LC_DwgOpen::runTask(const QStringList &args, const QString &title, const QS
     pe.remove(QStringLiteral("LC_DWGOPEN_FILE"));
     pe.remove(QStringLiteral("LC_DWGSAVE_TARGET"));
     pe.remove(QStringLiteral("LC_DWGSAVE_BOX"));
+    pe.remove(QStringLiteral("LC_DWGDIFF_OLD"));
     proc.setProcessEnvironment(pe);
     proc.setWorkingDirectory(tools);
     proc.setProcessChannelMode(QProcess::MergedChannels);
@@ -485,17 +514,22 @@ void LC_DwgOpen::openDwg(const QString &dwg)
     QMetaObject::invokeMethod(win, "slotFileOpen", Qt::QueuedConnection, Q_ARG(QString, out));
     // card step 162 a: dwg's "แจ้ง:" lines (ODA read the DWG, LibreDWG could not) - one bullet each, "⚠" = a
     // warning; queued after slotFileOpen, so the box comes once the drawing is open
-    if (openNotes.isEmpty())
-        return;
-    QString text = boxPath(tr8("เปิดแล้ว: "), out);
+    if (!openNotes.isEmpty())
+        showNotes(name(), boxPath(tr8("เปิดแล้ว: "), out), openNotes);
+}
+
+// lead + one bullet a note ("⚠" = a warning), once the events queued before it (slotFileOpen) are done
+void LC_DwgOpen::showNotes(const QString &title, const QString &lead, const QStringList &notes)
+{
+    QString text = lead;
     bool warn = false;
-    for (const QString &n : openNotes) {
+    for (const QString &n : notes) {
         text += tr8("\n• ") + n;
         warn = warn || n.startsWith(QChar(0x26A0));
     }
     QMetaObject::invokeMethod(
         this,
-        [win, title = name(), text, warn] {
+        [win = mainWindow(), title, text, warn] {
             if (warn)
                 QMessageBox::warning(win, title, text);
             else
@@ -541,28 +575,27 @@ QString LC_DwgOpen::activeDxfPath(QMdiSubWindow *sub)
     return pick;
 }
 
-void LC_DwgOpen::saveAsDwg(const QString &presetTarget)
+// The DXF on disk of the active drawing, saved first when the user says so. Empty = none / the user stopped.
+QString LC_DwgOpen::savedDxf(const QString &title, const SavedTexts &t, bool test)
 {
     QMainWindow *win = mainWindow();
-    const bool test = !presetTarget.isEmpty();
     QMdiArea *mdi = win ? win->findChild<QMdiArea *>() : nullptr;
     QMdiSubWindow *sub = mdi ? mdi->activeSubWindow() : nullptr;
     if (!sub) {
-        QMessageBox::information(win, saveTitle(), tr8("ยังไม่มีแบบเปิดอยู่"));
-        return;
+        QMessageBox::information(win, title, tr8("ยังไม่มีแบบเปิดอยู่"));
+        return QString();
     }
 
-    // 1. the DWG is made from the DXF on disk: unsaved changes or a drawing never saved -> save it first
+    // 1. the job reads the DXF on disk: unsaved changes or a drawing never saved -> save it first
     const bool unnamed = !tabFileName(sub).endsWith(QStringLiteral(".dxf"), Qt::CaseInsensitive);
     if (!test && (unnamed || sub->isWindowModified())) {
         QAction *saveAct = win->findChild<QAction *>(unnamed ? QStringLiteral("FileSaveAs") : QStringLiteral("FileSave"));
         if (!unnamed) {
-            QMessageBox box(QMessageBox::Question, saveTitle(),
-                            tr8("แบบนี้มีการแก้ที่ยังไม่ได้บันทึก (LibreCAD ขึ้น * ทันทีที่เปิดไฟล์ แม้ยังไม่ได้แก้)\n\n"
-                                "DWG จะทำจากไฟล์ DXF ที่บันทึกไว้"),
+            QMessageBox box(QMessageBox::Question, title,
+                            tr8("แบบนี้มีการแก้ที่ยังไม่ได้บันทึก (LibreCAD ขึ้น * ทันทีที่เปิดไฟล์ แม้ยังไม่ได้แก้)\n\n") + t.made,
                             QMessageBox::NoButton, win);
-            QPushButton *saveFirst = box.addButton(tr8("บันทึก DXF ก่อนแล้วแปลง"), QMessageBox::AcceptRole);
-            QPushButton *asSaved = box.addButton(tr8("แปลงจากไฟล์ที่บันทึกไว้"), QMessageBox::ActionRole);
+            QPushButton *saveFirst = box.addButton(t.goOn, QMessageBox::AcceptRole);
+            QPushButton *asSaved = box.addButton(t.asSaved, QMessageBox::ActionRole);
             box.addButton(QMessageBox::Cancel);
             box.setDefaultButton(saveFirst);
             roomyButtons(box);
@@ -571,20 +604,69 @@ void LC_DwgOpen::saveAsDwg(const QString &presetTarget)
                 if (saveAct)
                     saveAct->trigger();
             } else if (box.clickedButton() != asSaved) {
-                return;
+                return QString();
             }
         } else if (saveAct) {
-            QMessageBox::information(win, saveTitle(), tr8("แบบนี้ยังไม่เคยบันทึก — บันทึกเป็นไฟล์ .dxf ก่อน แล้วจะแปลงเป็น DWG ต่อ"));
+            QMessageBox::information(win, title, t.unnamed);
             saveAct->trigger();
         }
         if (!tabFileName(sub).endsWith(QStringLiteral(".dxf"), Qt::CaseInsensitive)) {
-            QMessageBox::information(win, saveTitle(), tr8("ยังไม่ได้บันทึกเป็นไฟล์ .dxf — ยกเลิกการบันทึกเป็น DWG"));
-            return;
+            QMessageBox::information(win, title, t.stopped);
+            return QString();
         }
     }
 
     // 2. which file on disk
-    const QString dxf = activeDxfPath(sub);
+    return activeDxfPath(sub);
+}
+
+void LC_DwgOpen::compare(const QString &presetOld)
+{
+    QMainWindow *win = mainWindow();
+    const bool test = !presetOld.isEmpty();
+    const QString dxf = savedDxf(diffTitle(), {tr8("จะเทียบจากไฟล์ DXF ที่บันทึกไว้"), tr8("บันทึก DXF ก่อนแล้วเทียบ"),
+                                               tr8("เทียบจากไฟล์ที่บันทึกไว้"),
+                                               tr8("แบบนี้ยังไม่เคยบันทึก — บันทึกเป็นไฟล์ .dxf ก่อน แล้วจะเทียบต่อ"),
+                                               tr8("ยังไม่ได้บันทึกเป็นไฟล์ .dxf — ยกเลิกการเทียบ")}, test);
+    if (dxf.isEmpty())
+        return;
+    QString old = presetOld;
+    if (!test) {
+        QSettings settings(QStringLiteral("LibreCAD"), QStringLiteral("dwgopen"));
+        QString dir = settings.value(QStringLiteral("lastDiffDir")).toString();
+        if (dir.isEmpty() || !QFileInfo(dir).isDir())
+            dir = QFileInfo(dxf).absolutePath();
+        old = QFileDialog::getOpenFileName(win, tr8("เลือกแบบรุ่นก่อน ที่จะเทียบกับ %1").arg(QFileInfo(dxf).fileName()), dir,
+                                           tr8("แบบ DXF / DWG (*.dxf *.dwg)"));
+        if (old.isEmpty())
+            return;
+        settings.setValue(QStringLiteral("lastDiffDir"), QFileInfo(old).absolutePath());
+    }
+    if (QFileInfo(old) == QFileInfo(dxf)) {
+        QMessageBox::information(win, diffTitle(), tr8("เลือกไฟล์เดียวกับแบบที่เปิดอยู่ — เลือกรุ่นก่อนของแบบนี้"));
+        return;
+    }
+    QString out;
+    QStringList notes;
+    if (!runTask({QStringLiteral("diff"), QFileInfo(old).absoluteFilePath(), dxf}, diffTitle(),
+                 tr8("กำลังเทียบ %1 กับ %2 …\n(แบบใหญ่ใช้ราวครึ่งนาที)").arg(QFileInfo(dxf).fileName(), QFileInfo(old).fileName()),
+                 &out, nullptr, &notes))
+        return;
+    QMetaObject::invokeMethod(win, "slotFileOpen", Qt::QueuedConnection, Q_ARG(QString, out));
+    if (win->statusBar())
+        win->statusBar()->showMessage(tr8("เทียบแล้ว · ") + notes.value(0), 15000);
+    if (!test || qEnvironmentVariable("LC_DWGSAVE_BOX") == QStringLiteral("1"))
+        showNotes(diffTitle(), boxPath(tr8("แบบเทียบ: "), out), notes);
+}
+
+void LC_DwgOpen::saveAsDwg(const QString &presetTarget)
+{
+    QMainWindow *win = mainWindow();
+    const bool test = !presetTarget.isEmpty();
+    const QString dxf = savedDxf(saveTitle(), {tr8("DWG จะทำจากไฟล์ DXF ที่บันทึกไว้"), tr8("บันทึก DXF ก่อนแล้วแปลง"),
+                                               tr8("แปลงจากไฟล์ที่บันทึกไว้"),
+                                               tr8("แบบนี้ยังไม่เคยบันทึก — บันทึกเป็นไฟล์ .dxf ก่อน แล้วจะแปลงเป็น DWG ต่อ"),
+                                               tr8("ยังไม่ได้บันทึกเป็นไฟล์ .dxf — ยกเลิกการบันทึกเป็น DWG")}, test);
     if (dxf.isEmpty())
         return;
 
