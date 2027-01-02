@@ -1778,8 +1778,34 @@ void RS_FilterDXFRW::writeBlocks() {
 }
 
 
+/**
+ * The dimension variables the drawing does not have, as the dimensions are drawn without them (rs_dimension.cpp and the
+ * measured labels). libdxfrw writes values of its own for those, and they came back on the next opening: 2 decimals
+ * instead of 4, a decimal comma instead of the point.
+ */
+static void addDrawnDimDefaults(RS_Graphic* graphic) {
+    const QHash<QString, RS_Variable> vars = graphic->getVariableDict();
+    const auto addInt = [&](const char* key, int value) {
+        if (!vars.contains(key)) graphic->addVariable(key, value, 70);
+    };
+    const auto addDouble = [&](const char* key, double value) {
+        if (!vars.contains(key)) graphic->addVariable(key, value, 40);
+    };
+    addDouble("$DIMSCALE", 1.0);
+    addDouble("$DIMLFAC", 1.0);
+    addDouble("$DIMTSZ", 0.0);
+    addInt("$DIMDEC", 4);
+    addInt("$DIMZIN", 1);
+    addInt("$DIMDSEP", '.');
+    addInt("$DIMLUNIT", 2);
+    addInt("$DIMTAD", 1);
+    addInt("$DIMTIH", 1);
+}
+
+
 void RS_FilterDXFRW::writeHeader(DRW_Header& data){
     RS_Vector v;
+    addDrawnDimDefaults(graphic);
 /*TODO $ISOMETRICGRID == $SNAPSTYLE and "GRID on/off" not handled because is part of
  active vport to save is required read/write VPORT table */
     QHash<QString, RS_Variable>vars = graphic->getVariableDict();

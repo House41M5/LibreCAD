@@ -30,6 +30,7 @@
 #include "rs_line.h"
 #include <algorithm>
 #include <utility>
+#include <QRegularExpression>
 #include <vector>
 #include "rs_dimension.h"
 #include "rs_solid.h"
@@ -155,6 +156,17 @@ RS_Vector RS_Dimension::getNearestSelectedRef( const RS_Vector& coord,
 
 
 /**
+ * Is the radius sign already typed at the end of this text? The R of a word ("FOR <>") is none; "R", "4xR", "SR" and
+ * "CR" are, also right after a line break (\\P) or a word that is not in Latin letters.
+ */
+static bool endsWithRadiusSign(const QString& text) {
+    static const QRegularExpression sign(QStringLiteral(
+        "(?:(?<![A-Za-z])|(?<=(?<![A-Za-z])[SC])|(?<=\\d[xX])|(?<=\\\\P))R$"));
+    return sign.match(text).hasMatch();
+}
+
+
+/**
  * @return Dimension text. Either a text the user defined or
  *         the measured text.
  *
@@ -187,7 +199,7 @@ QString RS_Dimension::getLabel(bool resolve) {
         // the sign may have been typed (or put by the dimension tool) already
         if (!prefix.isEmpty() && at >= 0) {
             const QString before = ret.left(at).trimmed();
-            const bool there = before.endsWith(prefix)
+            const bool there = (prefix == QLatin1String("R") ? endsWithRadiusSign(before) : before.endsWith(prefix))
                     || (prefix.at(0) == QChar(0x2205) && !before.isEmpty()
                         && QString{QChar(0x2300)}.append(QChar(0xD8)).append(QChar(0xF8)).contains(before.back()))
                     || before.endsWith("%%c", Qt::CaseInsensitive);
@@ -868,16 +880,18 @@ QString RS_Dimension::getTextStyle() {
  * @return the given graphic variable or the default value given in mm
  * converted to the graphic unit.
  * If the variable is not found it is added with the given default
- * value converted to the local unit.
+ * value converted to the local unit. $DIMLFAC and $DIMSCALE are factors,
+ * not lengths: their default is the same in every unit.
  */
 double RS_Dimension::getGraphicVariable(const QString& key, double defMM,
                                         int code) {
 
     double v = getGraphicVariableDouble(key, RS_MINDOUBLE);
     if (v<=RS_MINDOUBLE) {
+        const bool factor = key == QLatin1String("$DIMLFAC") || key == QLatin1String("$DIMSCALE");
         addGraphicVariable(
             key,
-            RS_Units::convert(defMM, RS2::Millimeter, getGraphicUnit()),
+            factor ? defMM : RS_Units::convert(defMM, RS2::Millimeter, getGraphicUnit()),
             code);
         v = getGraphicVariableDouble(key, 1.0);
     }
